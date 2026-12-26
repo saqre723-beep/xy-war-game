@@ -8,10 +8,17 @@ import { getSpriteSet } from '../pixel/composer';
 import { px } from '../pixel/palette';
 import { sfx } from '../audio/sfx';
 import type { Engine } from './Engine';
-import { LW, newStatus, type Enemy } from './entities';
+import { LW, LH, newStatus, type Enemy } from './entities';
 import { addZone, damageEnemy, killEnemy } from './combat';
 
-export const MAX_ENEMIES = 150;
+// ── إعدادات التحكم في سرعة وعدد الوحوش (عدّل الأرقام هون بسهولة) ──────────────
+export const MAX_ENEMIES = 45;          // أقصى عدد وحوش بنفس اللحظة (كان 150)
+const SPAWN_INTERVAL_MULT = 1.85;       // كل ما كبر الرقم، أبطأ تصير الرسبنة
+const BURST_MULT = 0.55;                // نسبة عدد الوحوش في كل دفعة
+const MAX_BURST = 5;                    // أقصى عدد وحوش في الدفعة الواحدة
+const MIN_INTERVAL = 1.8;               // أقل فاصل زمني بين دفعتين (بالثواني)
+
+let lastSpawnAngle = 0;
 
 export function spawnEnemyAt(eng: Engine, def: EnemyDef, x: number, y: number, hpMult: number): Enemy {
   const sp = getSpriteSet(def.sprite);
@@ -25,36 +32,85 @@ export function spawnEnemyAt(eng: Engine, def: EnemyDef, x: number, y: number, h
   return e;
 }
 
-function ringPos(eng: Engine) {
-  const p = eng.p;
-  for (let i = 0; i < 6; i++) {
-    const a = Math.random() * Math.PI * 2, d = 285 + Math.random() * 50;
-    const x = p.x + Math.cos(a) * d, y = p.y + Math.sin(a) * d;
-    if (x > 20 && y > 20 && x < eng.size - 20 && y < eng.size - 20) return { x, y };
+function pickEdgePos(eng: Engine, angle: number, extra = 0): { x: number; y: number } {
+  const cx = eng.cam.x + LW / 2;
+  const cy = eng.cam.y + LH / 2;
+  const pad = 28 + extra;
+  const halfW = LW / 2 + pad;
+  const halfH = LH / 2 + pad;
+  const dx = Math.cos(angle), dy = Math.sin(angle);
+  const tx = Math.abs(dx) > 0.001 ? halfW / Math.abs(dx) : Infinity;
+  const ty = Math.abs(dy) > 0.001 ? halfH / Math.abs(dy) : Infinity;
+  const d = Math.min(tx, ty);
+  return { x: cx + dx * d, y: cy + dy * d };
+}
+
+function squadSpot(eng: Engine, baseAngle: number, offsetAng = 0, extra = 0) {
+  const offsets = [0, 0.2, -0.2, Math.PI / 2, -Math.PI / 2, Math.PI];
+  for (let i = 0; i < offsets.length; i++) {
+    const a = baseAngle + offsetAng + offsets[i];
+    const pos = pickEdgePos(eng, a, extra + (i >= 3 ? 10 : 0));
+    if (
+      pos.x > 24 && pos.y > 24 &&
+      pos.x < eng.size - 24 && pos.y < eng.size - 24 &&
+      !eng.hitsObstacle(pos.x, pos.y, 12)
+    ) {
+      return pos;
+    }
   }
-  const a = Math.random() * Math.PI * 2;
-  return { x: Math.max(20, Math.min(eng.size - 20, p.x - Math.cos(a) * 260)), y: Math.max(20, Math.min(eng.size - 20, p.y - Math.sin(a) * 260)) };
+  const fb = pickEdgePos(eng, baseAngle + Math.PI, extra);
+  return {
+    x: Math.max(24, Math.min(eng.size - 24, fb.x)),
+    y: Math.max(24, Math.min(eng.size - 24, fb.y)),
+  };
 }
 
 export function spawnWaves(eng: Engine, dt: number) {
   const w = eng.world, t = eng.time;
   const hpMult = 1 + (t / 150) * 0.5;
-  w.waves.forEach((wv, i) => {
-    if (t < wv.at || (wv.until !== undefined && t >= wv.until)) return;
-    eng.spawnTimers[i] = (eng.spawnTimers[i] ?? 0) - dt;
-    if (eng.spawnTimers[i] > 0) return;
-    eng.spawnTimers[i] += wv.interval * (eng.enemies.length > 100 ? 1.5 : 1);
-    const n = wv.count + Math.floor(t / 100);
-    const total = wv.mix.reduce((a, m) => a + m.w, 0);
-    for (let k = 0; k < n && eng.enemies.length < MAX_ENEMIES; k++) {
-      let r = Math.random() * total, id = wv.mix[0].id;
-      for (const m of wv.mix) { r -= m.w; if (r <= 0) { id = m.id; break; } }
-      const def = getEnemy(id);
-      if (!def) continue;
-      const pos = ringPos(eng);
-      spawnEnemyAt(eng, def, pos.x, pos.y, hpMult);
+
+  // تشغيل الموجة الحالية فقط (يمنع تراكم الموجات القديمة فوق الجديدة)
+  let activeIdx = -1;
+  let bestAt = -1;
+  for (let i = 0; i < w.waves.length; i++) {
+    const wv = w.waves[i];
+    if (t >= wv.at && (wv.until === undefined || t < wv.until) && wv.at >= bestAt) {
+      bestAt = wv.at;
+      activeIdx = i;
     }
-  });
+  }
+
+  if (activeIdx >= 0) {
+    const wv = w.waves[activeIdx];
+    if (eng.spawnTimers[activeIdx] === undefined) {
+      eng.spawnTimers[activeIdx] = activeIdx === 0 ? 1.0 : 1.5;
+    }
+    eng.spawnTimers[activeIdx] -= dt;
+    if (eng.spawnTimers[activeIdx] <= 0 && wv.mix.length > 0) {
+      const bossActive = !!(eng.boss && !eng.boss.dead);
+      const crowdSlow = eng.enemies.length >= Math.floor(MAX_ENEMIES * 0.65) ? 1.45 : 1;
+      const bossSlow = bossActive ? 2.2 : 1;
+      eng.spawnTimers[activeIdx] = Math.max(MIN_INTERVAL, wv.interval * SPAWN_INTERVAL_MULT * crowdSlow * bossSlow);
+
+      const baseCount = Math.max(1, Math.round(wv.count * BURST_MULT));
+      const n = Math.min(bossActive ? 2 : MAX_BURST, baseCount + Math.floor(t / 180));
+      const total = wv.mix.reduce((a, m) => a + m.w, 0);
+
+      // تدوير اتجاه كل دفعة بشكل منظم لتنزل كمجموعة صغيرة واضحة من طرف الشاشة
+      lastSpawnAngle = (lastSpawnAngle + 1.9 + Math.random() * 1.4) % (Math.PI * 2);
+
+      for (let k = 0; k < n && eng.enemies.length < MAX_ENEMIES; k++) {
+        let r = Math.random() * total, id = wv.mix[0].id;
+        for (const m of wv.mix) { r -= m.w; if (r <= 0) { id = m.id; break; } }
+        const def = getEnemy(id);
+        if (!def) continue;
+        const spread = (k - (n - 1) / 2) * 0.16;
+        const pos = squadSpot(eng, lastSpawnAngle, spread, (k % 2) * 18);
+        spawnEnemyAt(eng, def, pos.x, pos.y, hpMult);
+      }
+    }
+  }
+
   if (!eng.bossSpawned && t >= w.boss.at) {
     const def = getEnemy(w.boss.enemy);
     eng.bossSpawned = true;
@@ -82,7 +138,7 @@ function bossAI(eng: Engine, e: Enemy, dt: number, ux: number, uy: number, spd: 
     eng.ring(e.x, e.y, '#ff4a5a', 110, 0.6);
     eng.spark(e.x, e.y, '#ff4a5a', 24, 200, 0.7, 2, true);
     const mix = eng.world.waves[eng.world.waves.length - 1]?.mix ?? [];
-    for (let i = 0; i < 4 && mix.length; i++) {
+    for (let i = 0; i < 4 && mix.length && eng.enemies.length < MAX_ENEMIES + 4; i++) {
       const a = (i / 4) * 6.283 + 0.5;
       eng.spawnEnemy(mix[Math.floor(Math.random() * mix.length)].id, e.x + Math.cos(a) * 50, e.y + Math.sin(a) * 50, 1);
     }
@@ -257,8 +313,8 @@ export function updateEnemies(eng: Engine, edt: number, dt: number) {
     }
     // recycle far-away stragglers
     if (e.def.behavior !== 'boss' && Math.hypot(e.x - p.x, e.y - p.y) > 640) {
-      const pos = ringPos(eng); e.x = pos.x; e.y = pos.y; e.spawnT = 0.3;
+      const pos = squadSpot(eng, Math.random() * Math.PI * 2, 0, 12);
+      e.x = pos.x; e.y = pos.y; e.spawnT = 0.3;
     }
   }
-  void LW;
 }
