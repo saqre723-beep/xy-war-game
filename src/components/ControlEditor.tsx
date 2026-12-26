@@ -38,7 +38,7 @@ export default function ControlEditor({ initial, abilityArch = 'dash', onSave, o
     const r = rect(), w = cs.layout[k];
     setSel(k);
     drag.current = { key: k, dx: e.clientX - r.left - w.x * r.width, dy: e.clientY - r.top - w.y * r.height };
-    rootRef.current?.setPointerCapture(e.pointerId);
+    try { rootRef.current?.setPointerCapture(e.pointerId); } catch {}
   };
   const move = (e: React.PointerEvent) => {
     const d = drag.current; if (!d) return;
@@ -55,7 +55,7 @@ export default function ControlEditor({ initial, abilityArch = 'dash', onSave, o
     const w = cs.layout[k], r = R(k), left = w.x * W - r, top = w.y * H - r;
     const outline = sel === k ? { outline: '3px dashed #ffe45a', outlineOffset: 4 } : {};
     return (
-      <div key={k} onPointerDown={down(k)} style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: 0, touchAction: 'none' }}>
+      <div key={k} onPointerDown={down(k)} className="z-10" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: 0, touchAction: 'none' }}>
         {k === 'move' && <StickFace R={r} label="MOVE" threshold={false} style={{ left, top, ...outline, cursor: 'grab' }} />}
         {k === 'aim' && <StickFace R={r} label="AIM" aim threshold={!cs.autoFire} style={{ left, top, ...outline, cursor: 'grab' }} />}
         {k === 'ability' && <ButtonFace r={r} label="SKILL" glyph={ABILITY_GLYPH[abilityArch] ?? '✦'} color="#ff9d2e" ready style={{ left, top, ...outline, cursor: 'grab' }} />}
@@ -73,35 +73,48 @@ export default function ControlEditor({ initial, abilityArch = 'dash', onSave, o
       onPointerMove={move} onPointerUp={up} onPointerCancel={up}
     >
       {cs.grid && (
-        <div className="pointer-events-none absolute inset-0" style={{ backgroundImage: 'linear-gradient(rgba(47,240,192,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(47,240,192,0.12) 1px, transparent 1px)', backgroundSize: '5% 8.5%' }} />
+        <div className="pointer-events-none absolute inset-0 z-0" style={{ backgroundImage: 'linear-gradient(rgba(47,240,192,0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(47,240,192,0.12) 1px, transparent 1px)', backgroundSize: '5% 8.5%' }} />
       )}
       {(['move', 'aim', 'ability', 'dash'] as Key[]).map(widget)}
 
-      <div className="px-panel scroll absolute left-1/2 top-2 flex -translate-x-1/2 flex-col gap-1.5 p-2" style={{ width: 'calc(var(--u) * 100)', maxWidth: '46%', minWidth: 300, maxHeight: '66%' }} onPointerDown={(e) => e.stopPropagation()}>
-        <div className="t-md px-shadow text-center text-[#2ff0c0]">EDIT CONTROLS</div>
-        <div className="t-xs text-center text-[#8fa6b0]">DRAG A WIDGET • PICK ONE • RESIZE BELOW</div>
-        <div className="grid grid-cols-2 gap-1">
-          {Object.keys(PRESETS).map((p) => (
-            <button key={p} type="button" onClick={() => applyPreset(p)} className={`px-btn t-xs ${cs.preset === p ? 'px-btn-primary' : ''}`} style={{ padding: '4px 6px' }}>{p}</button>
-          ))}
+      <div
+        className="px-panel absolute left-1/2 z-20 flex -translate-x-1/2 flex-col overflow-hidden p-2"
+        style={{ top: 'max(6px, env(safe-area-inset-top))', width: 'calc(var(--u) * 102)', maxWidth: '54%', minWidth: 290, maxHeight: '78%' }}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        {/* pinned header */}
+        <div className="shrink-0 pb-1 text-center">
+          <div className="t-md px-shadow text-[#2ff0c0]">EDIT CONTROLS <span className="rtl-box t-xs text-[#cfe0e6]">تعديل التحكم</span></div>
+          <div className="t-xs text-[#8fa6b0]">DRAG A WIDGET • PICK ONE • RESIZE BELOW</div>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="t-xs w-16 shrink-0 text-[#ffe45a]">{NAMES[sel]}</span>
-          <PxButton variant="ghost" silent onClick={() => setW(sel, { s: clamp(+(sizeVal - 0.05).toFixed(2), 0.6, 1.6) })} className="t-xs !px-2 !py-0.5">−</PxButton>
-          <input type="range" className="px-range min-w-0 flex-1" min={0.6} max={1.6} step={0.05} value={sizeVal} onChange={(e) => setW(sel, { s: parseFloat(e.target.value) })} />
-          <PxButton variant="ghost" silent onClick={() => setW(sel, { s: clamp(+(sizeVal + 0.05).toFixed(2), 0.6, 1.6) })} className="t-xs !px-2 !py-0.5">+</PxButton>
-          <span className="t-xs w-9 shrink-0 text-right">{Math.round(sizeVal * 100)}%</span>
+
+        {/* scrollable middle */}
+        <div className="scroll min-h-0 flex-1 space-y-1.5 py-1">
+          <div className="grid grid-cols-2 gap-1">
+            {Object.keys(PRESETS).map((p) => (
+              <button key={p} type="button" onClick={() => applyPreset(p)} className={`px-btn t-xs ${cs.preset === p ? 'px-btn-primary' : ''}`} style={{ padding: '3px 6px' }}>{p}</button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="t-xs w-16 shrink-0 text-[#ffe45a]">{NAMES[sel]}</span>
+            <PxButton variant="ghost" silent onClick={() => setW(sel, { s: clamp(+(sizeVal - 0.05).toFixed(2), 0.6, 1.6) })} className="t-xs" style={{ padding: '2px 8px' }}>−</PxButton>
+            <input type="range" className="px-range min-w-0 flex-1" min={0.6} max={1.6} step={0.05} value={sizeVal} onChange={(e) => setW(sel, { s: parseFloat(e.target.value) })} />
+            <PxButton variant="ghost" silent onClick={() => setW(sel, { s: clamp(+(sizeVal + 0.05).toFixed(2), 0.6, 1.6) })} className="t-xs" style={{ padding: '2px 8px' }}>+</PxButton>
+            <span className="t-xs w-9 shrink-0 text-right">{Math.round(sizeVal * 100)}%</span>
+          </div>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+            <Toggle label="MOVE STICK FLOATING" value={cs.floating} onChange={(v) => setCs({ ...cs, floating: v })} />
+            <Toggle label="AUTO-FIRE" sub={cs.autoFire ? 'ON: hold AIM = fire' : 'OFF: drag past ring'} value={cs.autoFire} onChange={(v) => setCs({ ...cs, autoFire: v })} />
+            <Toggle label="GRID" value={cs.grid} onChange={(v) => setCs({ ...cs, grid: v })} />
+            <Toggle label="VIBRATION" value={cs.vibration} onChange={(v) => { if (v) navigator.vibrate?.(30); setCs({ ...cs, vibration: v }); }} />
+          </div>
         </div>
-        <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-          <Toggle label="MOVE STICK FLOATING" value={cs.floating} onChange={(v) => setCs({ ...cs, floating: v })} />
-          <Toggle label="AUTO-FIRE" sub={cs.autoFire ? 'ON: hold AIM = fire' : 'OFF: drag past ring'} value={cs.autoFire} onChange={(v) => setCs({ ...cs, autoFire: v })} />
-          <Toggle label="GRID" value={cs.grid} onChange={(v) => setCs({ ...cs, grid: v })} />
-          <Toggle label="VIBRATION" value={cs.vibration} onChange={(v) => { if (v) navigator.vibrate?.(30); setCs({ ...cs, vibration: v }); }} />
-        </div>
-        <div className="flex gap-1.5">
-          <PxButton variant="ghost" className="t-sm flex-1" onClick={() => setCs(defaultControls())}>RESET</PxButton>
-          <PxButton variant="danger" className="t-sm flex-1" onClick={onCancel}>CANCEL</PxButton>
-          <PxButton variant="primary" className="t-sm flex-1" onClick={() => onSave(cs)}>SAVE</PxButton>
+
+        {/* pinned footer — always visible */}
+        <div className="mt-1 flex shrink-0 gap-1.5 border-t border-[#2a3e48] pt-1.5">
+          <PxButton variant="ghost" className="t-xs flex-1" style={{ padding: 'calc(var(--u) * 1.2) calc(var(--u) * 1.5)' }} onClick={() => setCs(defaultControls())}>RESET</PxButton>
+          <PxButton variant="danger" className="t-xs flex-1" style={{ padding: 'calc(var(--u) * 1.2) calc(var(--u) * 1.5)' }} onClick={onCancel}>CANCEL</PxButton>
+          <PxButton variant="primary" className="t-xs flex-1" style={{ padding: 'calc(var(--u) * 1.2) calc(var(--u) * 1.5)' }} onClick={() => onSave(cs)}>✓ SAVE <span className="rtl-box">حفظ</span></PxButton>
         </div>
       </div>
     </div>
