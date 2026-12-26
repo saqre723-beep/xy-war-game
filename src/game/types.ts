@@ -14,6 +14,16 @@ export type WeaponArchetype =
   | 'bullet' | 'shotgun' | 'burst' | 'melee_arc' | 'boomerang' | 'laser'
   | 'lob_aoe' | 'chain_lightning' | 'orbit' | 'mine' | 'flamethrower' | 'drone_summon';
 
+export type WeaponShape =
+  | 'pistol' | 'revolver' | 'smg' | 'rifle' | 'sniper' | 'minigun'
+  | 'shotgun' | 'autoshotgun' | 'burst_rifle'
+  | 'sword' | 'katana' | 'greatsword' | 'dagger' | 'axe' | 'hammer' | 'spear' | 'scythe' | 'whip'
+  | 'boomerang' | 'shuriken' | 'chakram' | 'kunai'
+  | 'laser' | 'railgun' | 'staff' | 'orb'
+  | 'grenade_launcher' | 'rpg' | 'mortar' | 'cannon' | 'bomb'
+  | 'tesla' | 'sawblade' | 'ring_blades'
+  | 'mine' | 'turret_box' | 'flamethrower' | 'sprayer' | 'drone';
+
 export type AbilityArchetype =
   | 'dash' | 'nova_blast' | 'shield' | 'heal' | 'time_slow'
   | 'turret' | 'rage_buff' | 'magnet_xp' | 'decoy' | 'meteor_rain';
@@ -65,6 +75,7 @@ export interface WeaponDef {
   tagAr: string;               // short Arabic effect tag
   rarity: Rarity;
   archetype: WeaponArchetype;
+  shape?: WeaponShape;         // optional visual silhouette override (auto-inferred if omitted)
   ammoMode: AmmoMode;
   look: WeaponLook;            // held-weapon / icon colors
   color: ColorLike;            // projectile / effect color
