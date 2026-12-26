@@ -61,6 +61,7 @@ export class Engine {
 
   kills = 0; runCoins = 0; level = 1; xp = 0; xpToNext = xpNeed(1); pendingLevels = 0;
   boss: Enemy | null = null; bossSpawned = false; bossDefeated = false;
+  cycle = 0; cycleTime = 0; bossKills = 0; lastBossId = ''; invaderIds: string[] = [];
   cards: LevelCard[] = [];
   aimCur = 0; aimMag = 0; aimDist = 120; aimShow = 0; firing = false;
   orbitT = 0; orbitAng = 0; orbitR = 14;
@@ -134,7 +135,24 @@ export class Engine {
     if (p && this.phase === 'playing') this.phase = 'paused';
     else if (!p && this.phase === 'paused') this.phase = 'playing';
   }
-  continueRun() { if (this.phase === 'won') this.phase = 'playing'; }
+  advanceCycle() {
+    this.cycle++;
+    this.cycleTime = 0;
+    this.bossSpawned = false;
+    this.spawnTimers = [];
+    this.invaderIds = [];
+    const wavesPerCycle = Math.max(1, this.world.waves.length);
+    const nextWave = this.cycle * wavesPerCycle + 1;
+    this.toast(`WAVE ${nextWave}!`, `مرحلة ${this.cycle + 1} • وحوش جداد وأقوى`, 'warn');
+  }
+  continueRun() {
+    if (this.phase === 'won') {
+      this.phase = 'playing';
+      this.healPlayer(this.p.maxHp * 0.25);
+      this.p.inv = Math.max(this.p.inv, 1.2);
+      this.advanceCycle();
+    }
+  }
   finish(victory: boolean) {
     if (this.phase === 'ended') return;
     this.phase = 'ended';
@@ -347,14 +365,27 @@ export class Engine {
     this.shake(10); this.buzz(220); sfx.play('lose'); sfx.play('explosion');
   }
   bossDown(e: Enemy) {
-    this.bossDefeated = true; this.boss = null;
-    this.phase = 'won';
+    const firstWin = !this.bossDefeated;
+    this.bossDefeated = true;
+    this.bossKills++;
+    this.boss = null;
     this.spark(e.x, e.y, '#ffffff', 40, 260, 1, 2, true);
     this.ring(e.x, e.y, '#2ff0c0', 120, 0.8);
     this.shake(12); this.buzz(300); sfx.play('win');
     this.zones.length = 0; this.ebullets.length = 0;
-    for (const o of this.enemies) if (o !== e && !o.dead) { o.hp = 0; this.killEnemy(o); }
-    this.events.onWin?.();
+    for (const o of this.enemies) {
+      if (o !== e && !o.dead && o.def.behavior !== 'boss') { o.hp = 0; this.killEnemy(o); }
+    }
+    if (firstWin) {
+      this.phase = 'won';
+      this.events.onWin?.();
+    } else {
+      this.addCoins(60 + this.cycle * 25);
+      this.addXp(Math.round(this.xpToNext * 0.45));
+      this.healPlayer(this.p.maxHp * 0.25);
+      this.p.inv = Math.max(this.p.inv, 1.2);
+      this.advanceCycle();
+    }
   }
 
   // ── level up ───────────────────────────────────────────────────────────────
@@ -391,6 +422,7 @@ export class Engine {
     if (this.phase !== 'playing') return;
     if (this.hitstop > 0) { this.hitstop -= dt; this.updateEffects(dt * 0.15); return; }
     this.time += dt;
+    if (!this.boss || this.boss.dead) this.cycleTime += dt;
     this.edt = dt * (this.buff.slow > 0 ? 0.35 : 1);
     for (const k of ['rage', 'slow', 'shield', 'magnet'] as const) {
       if (this.buff[k] > 0) {
@@ -539,7 +571,8 @@ export class Engine {
 
   hud(): HudSnapshot {
     const w = this.weapon, ws = this.ws, def = w.def, p = this.p;
-    const wv = this.world.waves.filter((x) => x.at <= this.time).length;
+    const wavesPerCycle = Math.max(1, this.world.waves.length);
+    const localWave = Math.max(1, this.world.waves.filter((x) => x.at <= this.cycleTime).length);
     const b = this.boss;
     const t = this.toastObj;
     return {
@@ -552,7 +585,9 @@ export class Engine {
       boss: b ? { name: b.def.name, nameAr: b.def.nameAr, hp: Math.max(0, b.hp), max: b.maxHp, phase2: b.phase2 } : null,
       ability: { def: this.hero.ability, ready: p.abilityCD <= 0, cd: p.abilityCD <= 0 ? 0 : p.abilityCD / Math.max(0.1, p.abilityMax) },
       dash: { ready: p.dashCD <= 0, cd: p.dashCD <= 0 ? 0 : p.dashCD / 1.5 },
-      wave: Math.max(1, wv), bossIn: this.bossSpawned ? 0 : Math.max(0, this.world.boss.at - this.time), bossActive: !!b,
+      wave: this.cycle * wavesPerCycle + localWave,
+      bossIn: this.bossSpawned ? 0 : Math.max(0, this.world.boss.at - this.cycleTime),
+      bossActive: !!b,
       toast: t ? { id: t.id, text: t.text, sub: t.sub, kind: t.kind } : null,
       phase: this.phase, hero: this.hero,
     };
