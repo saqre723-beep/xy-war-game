@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// Single-weapon logic: stats, upgrade/swap cards, ammo/heat, 12 archetypes.
-// Everything is driven by WeaponDef data — no per-weapon code.
+// Single-weapon logic: snappier reloads, bigger mags, Lv.5 evolution,
+// stackable Relic cards, ammo/heat, 12 archetypes.
 // ─────────────────────────────────────────────────────────────────────────────
 import type { WeaponArchetype, WeaponDef } from '../types';
 import { WEAPONS } from '../data/autoLoader';
@@ -9,39 +9,85 @@ import { getWeaponSprite } from '../pixel/composer';
 import { sfx } from '../audio/sfx';
 import type { Engine } from './Engine';
 import type { Bullet, Enemy, LevelCard, Upg, UpgKind, WStats, WeaponState } from './entities';
-import { damageEnemy, explode, hitEnemy } from './combat';
+import {
+  addRelic, damageEnemy, explode, feverCritAdd, feverDmgMult,
+  getRelic, hitEnemy, hitLootBugAt, hitLootBugSeg, isFever,
+  RELIC_IDS, RELIC_META, type RelicId,
+} from './combat';
 
 const ONE = { dmg: 1, rate: 1, crit: 0 };
 const KINDS_ENDLESS: UpgKind[] = ['dmg', 'rate', 'multi', 'crit'];
 const KINDS_RELOAD: UpgKind[] = ['dmg', 'rate', 'multi', 'reload', 'crit'];
 export const availableKinds = (def: WeaponDef): UpgKind[] => (def.ammoMode === 'endless' ? KINDS_ENDLESS : KINDS_RELOAD);
 
+const RELIC_CARD_MAP = new WeakMap<LevelCard, RelicId>();
+const RELIC_KIND: Record<RelicId, UpgKind> = {
+  boom: 'dmg', ricochet: 'multi', chain: 'crit', leech: 'reload', saw: 'rate', nova: 'multi',
+};
+const RELIC_LINE_MAP: Record<string, RelicId> = Object.fromEntries(
+  RELIC_IDS.map((id) => [RELIC_META[id].line, id]),
+) as Record<string, RelicId>;
+
+function getRelicFromCard(card: LevelCard): RelicId | null {
+  if (card.type !== 'upgrade') return null;
+  const hit = RELIC_CARD_MAP.get(card);
+  if (hit) return hit;
+  return RELIC_LINE_MAP[card.line] ?? null;
+}
+
+function relicCard(eng: Engine, id: RelicId): LevelCard {
+  const cur = getRelic(eng, id);
+  const meta = RELIC_META[id];
+  const card: LevelCard = {
+    type: 'upgrade',
+    kind: RELIC_KIND[id],
+    title: meta.title,
+    line: meta.line,
+    before: meta.desc(cur || 1),
+    after: meta.desc(cur + 1),
+    from: cur,
+    to: cur + 1,
+    icon: meta.icon,
+  };
+  RELIC_CARD_MAP.set(card, id);
+  return card;
+}
+
 export function computeStats(def: WeaponDef, upg: Upg, m: { dmg: number; rate: number; crit: number }): WStats {
-  const mu = upg.multi;
+  const totalUpg = upg.dmg + upg.rate + upg.multi + upg.reload + upg.crit;
+  const evo = totalUpg >= 4 ? 1 : 0; // Lv.5+ Evolution bonus!
+  const mu = upg.multi + evo;
   let pellets = def.pellets ?? 1, burst = def.burst ?? 1, pierce = def.pierce ?? 0, chain = def.chain ?? 0;
   let count = def.count ?? 1, spread = def.spread ?? 0, radius = def.radius ?? 0, range = def.range ?? 240;
+
+  // Heavy bullet weapons naturally punch through at least 1 extra foe
+  if (def.archetype === 'bullet' && def.damage >= 28) pierce += 1;
+
   switch (def.archetype) {
     case 'bullet': pierce += mu; break;
     case 'shotgun': pellets += mu; break;
     case 'burst': burst += mu; break;
-    case 'melee_arc': spread += 15 * mu; range += 4 * mu; break;
+    case 'melee_arc': spread += 15 * mu; range += 5 * mu; break;
     case 'boomerang': case 'laser': pellets += mu; break;
-    case 'lob_aoe': radius = (radius || 50) * (1 + 0.2 * mu); break;
+    case 'lob_aoe': radius = (radius || 50) * (1 + 0.22 * mu); break;
     case 'chain_lightning': chain += mu; break;
     case 'orbit': case 'mine': case 'drone_summon': count += mu; break;
     case 'flamethrower': range *= 1 + 0.18 * mu; break;
   }
-  const rl = Math.pow(0.85, upg.reload);
+
+  const rl = Math.pow(0.84, upg.reload);
   return {
-    damage: def.damage * (1 + 0.25 * upg.dmg) * m.dmg,
-    rate: Math.max(0.2, def.fireRate * (1 + 0.18 * upg.rate) * m.rate),
+    damage: def.damage * (1 + 0.25 * upg.dmg) * (evo ? 1.25 : 1) * m.dmg,
+    rate: Math.max(0.25, def.fireRate * (1 + 0.18 * upg.rate) * (evo ? 1.15 : 1) * m.rate),
     pellets, burst, pierce, chain, count, spread, radius: def.archetype === 'mine' ? def.radius ?? 50 : radius, range,
-    speed: def.speed ?? 320,
-    mag: def.ammoMode === 'ammo' ? Math.max(1, Math.round((def.mag ?? 8) * (1 + 0.2 * upg.reload))) : 0,
-    reload: (def.reload ?? 1.4) * rl,
-    heat: (def.heat ?? 0.05) * rl, cool: (def.cool ?? 0.4) / rl,
-    crit: Math.min(0.85, (def.crit ?? 0.05) + m.crit + 0.08 * upg.crit), critMult: (def.critMult ?? 2) + 0.2 * upg.crit,
-    knock: def.knock ?? 20,
+    speed: def.speed ?? 340,
+    mag: def.ammoMode === 'ammo' ? Math.max(3, Math.round((def.mag ?? 8) * 1.5 * (1 + 0.22 * upg.reload))) : 0,
+    reload: Math.max(0.45, (def.reload ?? 1.4) * 0.62 * rl),
+    heat: (def.heat ?? 0.05) * 0.8 * rl,
+    cool: (def.cool ?? 0.4) * 1.35 / rl,
+    crit: Math.min(0.85, (def.crit ?? 0.05) + m.crit + 0.08 * upg.crit),
+    critMult: (def.critMult ?? 2) + 0.2 * upg.crit,
+    knock: Math.max(def.archetype === 'melee_arc' ? 72 : 20, def.knock ?? 20),
     statusChance: def.status ? Math.min(1, def.status.chance + 0.15 * upg.crit) : 0,
   };
 }
@@ -51,7 +97,7 @@ export function makeWeapon(def: WeaponDef, level = 1): WeaponState {
   const kinds = availableKinds(def);
   for (let i = 0; i < level - 1; i++) upg[kinds[i % kinds.length]]++;
   const ws = computeStats(def, upg, ONE);
-  return { def, level, upg, ammo: ws.mag, reloadT: 0, reloadMax: 0, heat: 0, overheat: 0, cd: 0.12, burstLeft: 0, burstT: 0, idle: 0, kick: 0, flash: 0 };
+  return { def, level, upg, ammo: ws.mag, reloadT: 0, reloadMax: 0, heat: 0, overheat: 0, cd: 0.1, burstLeft: 0, burstT: 0, idle: 0, kick: 0, flash: 0 };
 }
 
 export function setWeapon(eng: Engine, w: WeaponState) {
@@ -76,7 +122,7 @@ const MULTI: Record<WeaponArchetype, MultiInfo> = {
   melee_arc: { title: '+15° ARC & REACH', line: 'ARC', get: (s) => s.spread, fmt: (n) => Math.round(n) + '°' },
   boomerang: { title: '+1 BOOMERANG', line: 'THROWN', get: (s) => s.pellets },
   laser: { title: '+1 PARALLEL BEAM', line: 'BEAMS', get: (s) => s.pellets },
-  lob_aoe: { title: '+20% BLAST RADIUS', line: 'RADIUS', get: (s) => s.radius, fmt: (n) => Math.round(n) + 'px' },
+  lob_aoe: { title: '+22% BLAST RADIUS', line: 'RADIUS', get: (s) => s.radius, fmt: (n) => Math.round(n) + 'px' },
   chain_lightning: { title: '+1 CHAIN JUMP', line: 'CHAINS', get: (s) => s.chain },
   orbit: { title: '+1 ORBIT BLADE', line: 'BLADES', get: (s) => s.count },
   mine: { title: '+1 MINE / DROP', line: 'MINES', get: (s) => s.count },
@@ -99,21 +145,25 @@ export function upgradeCard(def: WeaponDef, upg: Upg, level: number, kind: UpgKi
     case 'reload':
       icon = '⟳';
       if (def.ammoMode === 'ammo') { title = 'FASTER RELOAD / +MAG'; line = 'RELOAD'; before = a.reload.toFixed(2) + 's'; after = b.reload.toFixed(2) + 's'; }
-      else { title = 'LESS HEAT / FASTER COOL'; line = 'HEAT'; before = pct(a.heat * a.rate); after = pct(b.heat * b.rate) + '/s'; before += '/s'; }
+      else { title = 'LESS HEAT / FASTER COOL'; line = 'HEAT'; before = pct(a.heat * a.rate) + '/s'; after = pct(b.heat * b.rate) + '/s'; }
       break;
     case 'crit':
       title = def.status ? '+8% CRIT / ELEMENT' : '+8% CRIT CHANCE'; line = def.status ? 'CRIT • STATUS' : 'CRIT';
       before = pct(a.crit) + (def.status ? ' • ' + pct(a.statusChance) : ''); after = pct(b.crit) + (def.status ? ' • ' + pct(b.statusChance) : ''); icon = '★'; break;
   }
+  if (level === 4) {
+    title = `★ EVOLVE: ${title}`;
+    line = 'EVO Lv.5';
+  }
   return { type: 'upgrade', kind, title, line, before, after, from: level, to: level + 1, icon };
 }
 
-const RARITY_BASE: Record<string, number> = { common: 50, rare: 30, epic: 15, legendary: 6, mythic: 2 };
+const RARITY_BASE: Record<string, number> = { common: 46, rare: 34, epic: 18, legendary: 8, mythic: 3 };
 
 function pickSwaps(eng: Engine, n: number): WeaponDef[] {
   const pool = WEAPONS.filter((w) => w.id !== eng.weapon.def.id && (w.minLevel ?? 1) <= eng.level);
   const out: WeaponDef[] = [];
-  const stage = Math.min(2.5, (eng.level - 1) / 7);
+  const stage = Math.min(2.8, (eng.level - 1) / 6);
   while (out.length < n && pool.length) {
     const weights = pool.map((w) => RARITY_BASE[w.rarity] * (w.weight ?? 1) * (1 + RARITY_ORDER.indexOf(w.rarity) * stage));
     let r = Math.random() * weights.reduce((a, b) => a + b, 0), i = 0;
@@ -127,25 +177,55 @@ function pickSwaps(eng: Engine, n: number): WeaponDef[] {
 export function buildCards(eng: Engine): LevelCard[] {
   const w = eng.weapon;
   const kinds = availableKinds(w.def).slice().sort(() => Math.random() - 0.5);
-  const swaps = pickSwaps(eng, 2);
-  const nUp = Math.min(kinds.length, swaps.length >= 2 ? 2 : 4 - swaps.length);
-  const cards: LevelCard[] = kinds.slice(0, nUp).map((k) => upgradeCard(w.def, w.upg, w.level, k));
-  const newLevel = Math.max(1, Math.ceil(w.level / 2));
+  const openRelics = RELIC_IDS.filter((id) => getRelic(eng, id) < 5).sort(() => Math.random() - 0.5);
+  const swaps = pickSwaps(eng, 1);
+  const cards: LevelCard[] = [];
+
+  // 1. Always offer 1 weapon upgrade card (shows EVOLVE at Lv.4 -> Lv.5)
+  cards.push(upgradeCard(w.def, w.upg, w.level, kinds[0]));
+
+  // 2. Offer 2 permanent stackable Relics (break single-weapon limits!)
+  const nRelics = Math.min(2, openRelics.length);
+  for (let i = 0; i < nRelics; i++) cards.push(relicCard(eng, openRelics[i]));
+
+  // Fill any missing Relic slots with extra weapon upgrades
+  for (let i = 1; cards.length < 3 && i < kinds.length; i++) {
+    cards.push(upgradeCard(w.def, w.upg, w.level, kinds[i]));
+  }
+
+  // 3. Offer 1 weapon swap card keeping almost all your level!
+  const newLevel = Math.max(1, w.level - 1);
   for (const s of swaps) cards.push({ type: 'swap', weapon: s, newLevel });
   return cards;
 }
 
 export function applyCard(eng: Engine, card: LevelCard) {
+  const relicId = getRelicFromCard(card);
+  if (relicId) {
+    addRelic(eng, relicId);
+    return;
+  }
   const w = eng.weapon;
   if (card.type === 'upgrade') {
+    const wasBelowEvo = w.level < 5;
     w.upg[card.kind]++; w.level++;
     eng.refreshStats();
     if (card.kind === 'reload') w.ammo = eng.ws.mag;
     const p = eng.p;
-    eng.ring(p.x, p.y, '#ffe45a', 34, 0.35);
-    eng.spark(p.x, p.y - 6, '#ffe45a', 12, 90, 0.5, 1, true);
-    eng.toast(`${w.def.name}  Lv.${w.level}`, card.title, 'upgrade');
-    sfx.play('pickup', 1.4); sfx.play('heal');
+    if (wasBelowEvo && w.level >= 5) {
+      eng.ring(p.x, p.y, '#ffd24a', 72, 0.55);
+      eng.ring(p.x, p.y, '#2ff0c0', 46, 0.35);
+      eng.spark(p.x, p.y - 6, '#ffd24a', 26, 155, 0.65, 2, true);
+      eng.shake(4.5);
+      eng.toast(`★ EVOLVED! ${w.def.name}`, 'تطور السلاح! +25% ضرر +1 ميزة', 'swap');
+      sfx.play('levelup');
+      sfx.play('swap');
+    } else {
+      eng.ring(p.x, p.y, '#ffe45a', 34, 0.35);
+      eng.spark(p.x, p.y - 6, '#ffe45a', 12, 90, 0.5, 1, true);
+      eng.toast(`${w.def.name}  Lv.${w.level}`, card.title, 'upgrade');
+      sfx.play('pickup', 1.4); sfx.play('heal');
+    }
   } else {
     setWeapon(eng, makeWeapon(card.weapon, card.newLevel));
   }
@@ -161,32 +241,38 @@ export function muzzlePos(eng: Engine) {
 function mk(eng: Engine, x: number, y: number, ang: number, speed: number, o: Partial<Bullet>): Bullet {
   const ws = eng.ws, def = eng.weapon.def;
   return {
-    x, y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed, r: 2, dmg: ws.damage, life: 1, maxLife: 1, pierce: 0, hit: [],
-    color: px(def.color), kind: 'bullet', crit: ws.crit, critMult: ws.critMult, knock: ws.knock, status: def.status,
+    x, y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed, r: 2,
+    dmg: ws.damage * feverDmgMult(eng),
+    life: 1, maxLife: 1, pierce: 0, hit: [],
+    color: px(def.color), kind: 'bullet',
+    crit: Math.min(0.95, ws.crit + feverCritAdd(eng)),
+    critMult: ws.critMult, knock: ws.knock, status: def.status,
     statusChance: ws.statusChance, aoe: 0, ox: x, oy: y, ret: false, speed, grow: 0, tx: 0, ty: 0, spin: 0, trail: 0, maxDist: 0, size: 2, ...o,
   };
 }
 
 function flash(eng: Engine, m: { x: number; y: number }) {
   const col = css(eng.weapon.def.color);
-  eng.weapon.flash = 0.07;
-  eng.spark(m.x, m.y, col, 3, 90, 0.12, 2, true);
-  eng.spark(m.x, m.y, '#ffffff', 2, 60, 0.08, 1, true);
+  eng.weapon.flash = 0.08;
+  eng.spark(m.x, m.y, col, 4, 95, 0.14, 2, true);
+  eng.spark(m.x, m.y, '#ffffff', 2, 65, 0.09, 1, true);
 }
 
 function shoot(eng: Engine, n: number, tight: boolean) {
   const ws = eng.ws, def = eng.weapon.def, a = eng.aimCur, m = eng.muzzle();
   const spread = tight ? 0 : ((ws.spread || def.spread || 0) * Math.PI) / 180;
   const shot = def.archetype === 'shotgun';
+  const heavy = !shot && def.damage >= 28;
   for (let i = 0; i < n; i++) {
-    const off = n > 1 ? (i / (n - 1) - 0.5) * spread + (Math.random() - 0.5) * spread * 0.3 : (Math.random() - 0.5) * 0.05;
+    const off = n > 1 ? (i / (n - 1) - 0.5) * spread + (Math.random() - 0.5) * spread * 0.3 : (Math.random() - 0.5) * 0.04;
     const sp = ws.speed * (shot ? 0.86 + Math.random() * 0.28 : 1);
-    eng.bullets.push(mk(eng, m.x, m.y, a + off, sp, { life: ws.range / sp, maxLife: ws.range / sp, pierce: ws.pierce, r: shot ? 2 : 2, size: shot ? 2 : 3 }));
+    eng.bullets.push(mk(eng, m.x, m.y, a + off, sp, { life: ws.range / sp, maxLife: ws.range / sp, pierce: ws.pierce, r: heavy ? 3 : 2, size: heavy ? 4 : shot ? 2 : 3 }));
   }
   flash(eng, m);
   eng.casing(m.x, m.y, a);
-  eng.p.vx -= Math.cos(a) * (shot ? 30 : 6); eng.p.vy -= Math.sin(a) * (shot ? 30 : 6);
-  eng.weapon.kick = shot ? 6 : 3;
+  if (heavy) eng.shake(1.8);
+  eng.p.vx -= Math.cos(a) * (shot ? 26 : 5); eng.p.vy -= Math.sin(a) * (shot ? 26 : 5);
+  eng.weapon.kick = shot ? 6 : heavy ? 5 : 3;
 }
 
 function segDist(px0: number, py0: number, x0: number, y0: number, x1: number, y1: number) {
@@ -199,11 +285,14 @@ function segDist(px0: number, py0: number, x0: number, y0: number, x1: number, y
 function beam(eng: Engine, ang: number) {
   const ws = eng.ws, def = eng.weapon.def, m = eng.muzzle();
   const ex = m.x + Math.cos(ang) * ws.range, ey = m.y + Math.sin(ang) * ws.range;
+  const dmg = ws.damage * feverDmgMult(eng);
+  const crit = Math.min(0.95, ws.crit + feverCritAdd(eng));
   for (const e of eng.enemies) {
     if (e.dead) continue;
     if (Math.abs(e.x - m.x) > ws.range + 30 || Math.abs(e.y - m.y) > ws.range + 30) continue;
-    if (segDist(e.x, e.y, m.x, m.y, ex, ey) <= e.r + 4) hitEnemy(eng, e, ws.damage, ws.crit, ws.critMult, ws.knock, ang, def.status, ws.statusChance);
+    if (segDist(e.x, e.y, m.x, m.y, ex, ey) <= e.r + 4) hitEnemy(eng, e, dmg, crit, ws.critMult, ws.knock, ang, def.status, ws.statusChance);
   }
+  hitLootBugSeg(eng, m.x, m.y, ex, ey, 5, dmg);
   eng.ebullets = eng.ebullets.filter((b) => segDist(b.x, b.y, m.x, m.y, ex, ey) > 6);
   for (const c of eng.crates) if (segDist(c.x, c.y, m.x, m.y, ex, ey) <= c.r + 3) eng.damageCrates(c.x, c.y, 2, 1);
   eng.beams.push({ pts: [m.x, m.y, ex, ey], t: 0.17, max: 0.17, color: px(def.color), w: 5, kind: 'laser' });
@@ -212,6 +301,8 @@ function beam(eng: Engine, ang: number) {
 
 function chain(eng: Engine) {
   const ws = eng.ws, def = eng.weapon.def, a = eng.aimCur, m = eng.muzzle();
+  const dmg0 = ws.damage * feverDmgMult(eng);
+  const crit = Math.min(0.95, ws.crit + feverCritAdd(eng));
   let best: Enemy | null = null, bs = 1e9;
   for (const e of eng.enemies) {
     if (e.dead) continue;
@@ -219,7 +310,7 @@ function chain(eng: Engine) {
     if (d > ws.range + e.r) continue;
     let da = Math.atan2(dy, dx) - a;
     da = Math.abs(Math.atan2(Math.sin(da), Math.cos(da)));
-    if (da > 0.62) continue;
+    if (da > 0.65) continue;
     const s = d * (1 + da * 2.2);
     if (s < bs) { bs = s; best = e; }
   }
@@ -233,18 +324,21 @@ function chain(eng: Engine) {
       pts.push(px0, py0, nx, ny); px0 = nx; py0 = ny;
     }
   };
-  if (!best) { zig(m.x, m.y, m.x + Math.cos(a) * ws.range * 0.7, m.y + Math.sin(a) * ws.range * 0.7); }
-  else {
+  if (!best) {
+    const ex = m.x + Math.cos(a) * ws.range * 0.8, ey = m.y + Math.sin(a) * ws.range * 0.8;
+    zig(m.x, m.y, ex, ey);
+    hitLootBugSeg(eng, m.x, m.y, ex, ey, 8, dmg0);
+  } else {
     const hit = new Set<number>();
-    let cur: Enemy | null = best, cx = m.x, cy = m.y, dmg = ws.damage;
+    let cur: Enemy | null = best, cx = m.x, cy = m.y, dmg = dmg0;
     for (let j = 0; j <= ws.chain && cur; j++) {
       zig(cx, cy, cur.x, cur.y);
       hit.add(cur.id);
-      hitEnemy(eng, cur, dmg, ws.crit, ws.critMult, ws.knock, Math.atan2(cur.y - cy, cur.x - cx), def.status, ws.statusChance);
+      hitEnemy(eng, cur, dmg, crit, ws.critMult, ws.knock, Math.atan2(cur.y - cy, cur.x - cx), def.status, ws.statusChance);
       eng.spark(cur.x, cur.y, css(def.color), 4, 70, 0.2, 1, true);
       cx = cur.x; cy = cur.y; dmg *= 0.85;
-      let nxt: Enemy | null = null, nd = 90;
-      for (const o of eng.queryEnemies(cx, cy, 90)) {
+      let nxt: Enemy | null = null, nd = 96;
+      for (const o of eng.queryEnemies(cx, cy, 96)) {
         if (hit.has(o.id)) continue;
         const d = Math.hypot(o.x - cx, o.y - cy);
         if (d < nd) { nd = d; nxt = o; }
@@ -259,15 +353,18 @@ function chain(eng: Engine) {
 function melee(eng: Engine) {
   const ws = eng.ws, def = eng.weapon.def, a = eng.aimCur, p = eng.p;
   const half = (ws.spread * Math.PI) / 360, ox = p.x, oy = p.y + 1;
-  eng.slashes.push({ x: ox, y: oy, ang: a, arc: half * 2, r: ws.range, t: 0.17, max: 0.17, color: px(def.color) });
+  const dmg = ws.damage * feverDmgMult(eng);
+  const crit = Math.min(0.95, ws.crit + feverCritAdd(eng));
+  eng.slashes.push({ x: ox, y: oy, ang: a, arc: half * 2, r: ws.range, t: 0.18, max: 0.18, color: px(def.color) });
   p.vx += Math.cos(a) * 85; p.vy += Math.sin(a) * 85;
   eng.weapon.kick = -5;
   for (const e of eng.queryEnemies(ox, oy, ws.range + 4)) {
     const dx = e.x - ox, dy = e.y - oy, d = Math.hypot(dx, dy) || 1;
     let da = Math.atan2(dy, dx) - a;
     da = Math.abs(Math.atan2(Math.sin(da), Math.cos(da)));
-    if (da <= half + Math.atan2(e.r, d)) hitEnemy(eng, e, ws.damage, ws.crit, ws.critMult, ws.knock, Math.atan2(dy, dx), def.status, ws.statusChance);
+    if (da <= half + Math.atan2(e.r, d)) hitEnemy(eng, e, dmg, crit, ws.critMult, ws.knock, Math.atan2(dy, dx), def.status, ws.statusChance);
   }
+  hitLootBugAt(eng, ox + Math.cos(a) * ws.range * 0.65, oy + Math.sin(a) * ws.range * 0.65, ws.range * 0.55, dmg, a);
   let deflected = 0;
   eng.ebullets = eng.ebullets.filter((b) => {
     const dx = b.x - ox, dy = b.y - oy, d = Math.hypot(dx, dy);
@@ -286,8 +383,8 @@ function trigger(eng: Engine) {
   const w = eng.weapon, ws = eng.ws, def = w.def, a = eng.aimCur, m = eng.muzzle(), p = eng.p;
   switch (def.archetype) {
     case 'bullet': shoot(eng, ws.pellets, false); sfx.play('shot_bullet'); break;
-    case 'shotgun': shoot(eng, ws.pellets, false); eng.shake(1.6); sfx.play('shot_shotgun'); break;
-    case 'burst': shoot(eng, 1, true); w.burstLeft = ws.burst - 1; w.burstT = 0.07; sfx.play('shot_burst'); break;
+    case 'shotgun': shoot(eng, ws.pellets, false); eng.shake(1.8); sfx.play('shot_shotgun'); break;
+    case 'burst': shoot(eng, 1, true); w.burstLeft = ws.burst - 1; w.burstT = 0.065; sfx.play('shot_burst'); break;
     case 'melee_arc': melee(eng); sfx.play('shot_melee'); break;
     case 'boomerang': {
       const n = ws.pellets;
@@ -315,7 +412,7 @@ function trigger(eng: Engine) {
       const n = ws.count;
       for (let i = 0; i < n; i++) {
         const off = (i - (n - 1) / 2) * 0.7, d = 22 + i * 3;
-        eng.mines.push({ x: p.x + Math.cos(a + off) * d, y: p.y + 4 + Math.sin(a + off) * d, arm: 0.5, life: 14, dmg: ws.damage, radius: ws.radius, crit: ws.crit, critMult: ws.critMult, knock: ws.knock, status: def.status, statusChance: ws.statusChance, blink: 0 });
+        eng.mines.push({ x: p.x + Math.cos(a + off) * d, y: p.y + 4 + Math.sin(a + off) * d, arm: 0.45, life: 14, dmg: ws.damage * feverDmgMult(eng), radius: ws.radius, crit: Math.min(0.95, ws.crit + feverCritAdd(eng)), critMult: ws.critMult, knock: ws.knock, status: def.status, statusChance: ws.statusChance, blink: 0 });
       }
       while (eng.mines.length > 14) eng.mines.shift();
       w.kick = 2; sfx.play('shot_mine'); break;
@@ -347,21 +444,22 @@ function startReload(eng: Engine) {
 
 export function updateWeapon(eng: Engine, dt: number, firing: boolean) {
   const w = eng.weapon, ws = eng.ws, def = w.def;
-  w.cd = Math.max(-dt, w.cd - dt);
+  const cdRate = isFever(eng) ? 1.35 : 1;
+  w.cd = Math.max(-dt, w.cd - dt * cdRate);
   w.kick = w.kick > 0 ? Math.max(0, w.kick - dt * 40) : Math.min(0, w.kick + dt * 40);
   w.flash = Math.max(0, w.flash - dt);
   if (firing) w.idle = 0; else w.idle += dt;
   if (def.ammoMode === 'ammo') {
-    if (w.reloadT > 0) { w.reloadT -= dt; if (w.reloadT <= 0) { w.reloadT = 0; w.ammo = ws.mag; } }
+    if (w.reloadT > 0) { w.reloadT -= dt * (isFever(eng) ? 1.25 : 1); if (w.reloadT <= 0) { w.reloadT = 0; w.ammo = ws.mag; } }
     else if (w.ammo <= 0) startReload(eng);
-    else if (w.idle > 1.2 && w.ammo < ws.mag) startReload(eng);
+    else if (w.idle > 1.8 && w.ammo < ws.mag) startReload(eng);
   } else if (def.ammoMode === 'heat') {
-    if (w.overheat > 0) { w.overheat -= dt; w.heat = Math.max(0, w.heat - dt * 0.7); if (w.overheat <= 0) { w.overheat = 0; w.heat = 0; } }
-    else w.heat = Math.max(0, w.heat - ws.cool * dt * (w.idle > 0.15 ? 1 : 0.2));
+    if (w.overheat > 0) { w.overheat -= dt; w.heat = Math.max(0, w.heat - dt * 1.15); if (w.overheat <= 0) { w.overheat = 0; w.heat = 0; } }
+    else w.heat = Math.max(0, w.heat - ws.cool * dt * (w.idle > 0.15 ? 1 : 0.25));
   }
   if (w.burstLeft > 0) {
     w.burstT -= dt;
-    if (w.burstT <= 0) { w.burstLeft--; w.burstT = 0.07; shoot(eng, 1, true); sfx.play('shot_burst'); }
+    if (w.burstT <= 0) { w.burstLeft--; w.burstT = 0.065; shoot(eng, 1, true); sfx.play('shot_burst'); }
   }
   const blocked = w.reloadT > 0 || w.overheat > 0 || (def.ammoMode === 'ammo' && w.ammo <= 0);
   if (!firing) return;
@@ -379,7 +477,7 @@ export function updateWeapon(eng: Engine, dt: number, firing: boolean) {
     } else if (def.ammoMode === 'heat') {
       w.heat += ws.heat;
       if (w.heat >= 1) {
-        w.heat = 1; w.overheat = 1.4;
+        w.heat = 1; w.overheat = 0.9;
         eng.toast('OVERHEAT!', 'venting…', 'warn'); sfx.play('empty');
         eng.spark(eng.p.x, eng.p.y - 8, '#ffb347', 10, 80, 0.5, 1, true);
         break;
@@ -391,7 +489,6 @@ export function updateWeapon(eng: Engine, dt: number, firing: boolean) {
 // ── persistent weapon systems: orbit blades, drones, mines, turrets, decoy ───
 export function updateWeaponSystems(eng: Engine, dt: number) {
   const w = eng.weapon, ws = eng.ws, def = w.def, p = eng.p;
-  // drones
   if (def.archetype === 'drone_summon') {
     while (eng.drones.length < ws.count) eng.drones.push({ x: p.x, y: p.y - 10, ang: 0, kick: 0, bob: Math.random() * 6 });
     while (eng.drones.length > ws.count) eng.drones.pop();
@@ -404,7 +501,6 @@ export function updateWeaponSystems(eng: Engine, dt: number) {
     });
   } else eng.drones.length = 0;
 
-  // orbit blades
   eng.orbitT = Math.max(0, eng.orbitT - dt);
   if (def.archetype === 'orbit') {
     const active = eng.orbitT > 0;
@@ -412,15 +508,18 @@ export function updateWeaponSystems(eng: Engine, dt: number) {
     eng.orbitAng += dt * (active ? 7 : 3);
     if (active) {
       const n = ws.count;
+      const dmg = ws.damage * feverDmgMult(eng);
+      const crit = Math.min(0.95, ws.crit + feverCritAdd(eng));
       for (let i = 0; i < n; i++) {
         const a = eng.orbitAng + (i * Math.PI * 2) / n;
         const bx = p.x + Math.cos(a) * eng.orbitR, by = p.y + 2 + Math.sin(a) * eng.orbitR * 0.92;
         for (const e of eng.queryEnemies(bx, by, 9)) {
           if (e.orbitCD > 0) continue;
           e.orbitCD = 0.85 / ws.rate;
-          hitEnemy(eng, e, ws.damage, ws.crit, ws.critMult, ws.knock, Math.atan2(e.y - p.y, e.x - p.x), def.status, ws.statusChance);
+          hitEnemy(eng, e, dmg, crit, ws.critMult, ws.knock, Math.atan2(e.y - p.y, e.x - p.x), def.status, ws.statusChance);
           eng.spark(bx, by, css(def.color), 3, 70, 0.2, 1, true);
         }
+        hitLootBugAt(eng, bx, by, 9, dmg * 0.7, a);
         eng.ebullets = eng.ebullets.filter((b) => {
           if (Math.hypot(b.x - bx, b.y - by) > 10) return true;
           eng.spark(b.x, b.y, '#ffffff', 3, 60, 0.15, 1, true); return false;
@@ -430,7 +529,6 @@ export function updateWeaponSystems(eng: Engine, dt: number) {
     }
   } else eng.orbitR = 14;
 
-  // mines
   for (const m of eng.mines) {
     m.arm -= dt; m.life -= dt; m.blink += dt;
     let boom = m.life <= 0;
@@ -442,7 +540,6 @@ export function updateWeaponSystems(eng: Engine, dt: number) {
   }
   if (eng.mines.some((m) => m.life < 0)) eng.mines = eng.mines.filter((m) => m.life >= 0);
 
-  // turrets (hero ability)
   for (const t of eng.turrets) {
     t.t -= dt; t.cd -= dt;
     let best: Enemy | null = null, bd = 200;
@@ -464,7 +561,6 @@ export function updateWeaponSystems(eng: Engine, dt: number) {
   }
   if (eng.turrets.some((t) => t.t <= 0)) eng.turrets = eng.turrets.filter((t) => t.t > 0);
 
-  // decoy
   if (eng.decoy) {
     eng.decoy.t -= dt;
     if (eng.decoy.t <= 0) {
