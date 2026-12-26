@@ -4,7 +4,7 @@
 // pixels; shading is 5-stop cel ramps with auto tinted 1px outlines.
 // Pure buffer renderers (render*Buf) have no DOM dependency (testable in Node).
 // ─────────────────────────────────────────────────────────────────────────────
-import type { ColorLike, GroundStyle, PropKind, PropSpawn, SpriteRecipe, SpriteShape, WeaponDef } from '../types';
+import type { ColorLike, GroundStyle, PropKind, PropSpawn, SpriteRecipe, SpriteShape, WeaponDef, WeaponShape } from '../types';
 import { mix, pack, px, ramp, rgb, fromRgb, type Ramp } from './palette';
 
 // ── tiny utils ───────────────────────────────────────────────────────────────
@@ -478,58 +478,377 @@ export function tintCanvas(src: HTMLCanvasElement, color: number, amt: number): 
   return out;
 }
 
-// ── weapons ──────────────────────────────────────────────────────────────────
+// ── weapons (39 crisp 1px silhouettes, auto-matched by shape / id / name) ────
 export const WEAPON_W = 24, WEAPON_H = 14, WEAPON_GRIP = { x: 5, y: 7 };
+
+export function inferWeaponShape(def: WeaponDef): WeaponShape {
+  if (def.shape) return def.shape;
+  const k = (def.id + ' ' + def.name).toLowerCase();
+  const has = (re: RegExp) => re.test(k);
+  switch (def.archetype) {
+    case 'orbit':
+      return has(/saw|buzz|grind|shred|disc|razor|wheel/) ? 'sawblade' : 'ring_blades';
+    case 'drone_summon':
+      return 'drone';
+    case 'mine':
+      return has(/turret|sentry/) ? 'turret_box' : 'mine';
+    case 'flamethrower':
+      return has(/spray|acid|chem|toxin|cryo|frost|sludge|mist|hose|foam|poison|venom/) ? 'sprayer' : 'flamethrower';
+    case 'chain_lightning':
+      if (has(/staff|rod|wand|scepter|spire/)) return 'staff';
+      if (has(/orb|sphere|core/)) return 'orb';
+      return 'tesla';
+    case 'laser':
+      if (has(/rail|gauss|coil|sniper|lance/)) return 'railgun';
+      if (has(/staff|wand|rod|scepter|beam/)) return 'staff';
+      return 'laser';
+    case 'boomerang':
+      if (has(/shuriken|star|ninja/)) return 'shuriken';
+      if (has(/chakram|ring|disc|halo|saw|wheel|razor/)) return 'chakram';
+      return 'boomerang';
+    case 'melee_arc':
+      if (has(/katana|wakizashi|tachi|nodachi|samurai|saber|sabre/)) return 'katana';
+      if (has(/claymore|greatsword|great_sword|zweihander|buster|colossus|titan|broad/)) return 'greatsword';
+      if (has(/scythe|reap|sickle|eclipse|harvest/)) return 'scythe';
+      if (has(/hammer|maul|mace|mallet|sledge|club|crush|warhammer/)) return 'hammer';
+      if (has(/axe|hatchet|cleaver|halberd|battleaxe|tomahawk/)) return 'axe';
+      if (has(/spear|pike|lance|trident|glaive|harpoon|polearm/)) return 'spear';
+      if (has(/whip|lash|chain|flail|cord/)) return 'whip';
+      if (has(/kunai/)) return 'kunai';
+      if (has(/dagger|knife|shiv|fang|claw|dirk|stiletto|tanto|kris/)) return 'dagger';
+      return 'sword';
+    case 'lob_aoe':
+      if (has(/mortar|howitzer|artillery|shell/)) return 'mortar';
+      if (has(/rpg|bazooka|rocket|missile|panzer|javelin/)) return 'rpg';
+      if (has(/cannon|bunker|flak|boom|siege|nuke|doomsday/)) return 'cannon';
+      if (has(/bomb|pipe|molotov|dynamite|c4|flask|orb|potion|jar/)) return 'bomb';
+      return 'grenade_launcher';
+    case 'shotgun':
+      if (has(/cannon|blunder|howitzer/)) return 'cannon';
+      if (has(/auto|aa12|aa-12|saiga|striker|drum|sweeper|flak|scatter|spas|jackhammer/)) return 'autoshotgun';
+      return 'shotgun';
+    case 'bullet':
+    case 'burst':
+    default:
+      if (has(/shuriken|star/)) return 'shuriken';
+      if (has(/kunai|knife|dagger|dart|needle|fang|shiv|throwing/)) return 'kunai';
+      if (has(/chakram|disc|saw|razor/)) return 'chakram';
+      if (has(/javelin|spear|harpoon|arrow|bolt/)) return 'spear';
+      if (has(/rpg|bazooka|rocket|missile|salvo|pod|stinger/)) return 'rpg';
+      if (has(/rail|gauss/)) return 'railgun';
+      if (has(/cannon|flak|antimateriel|anti_mat/)) return 'cannon';
+      if (has(/minigun|gatling|rotary|vulcan|chaingun|valkyrie|spinner|shredder|devastator|hellfire|lmg|m249|m60|pkm|browning|rpk|negev|(?:^|[\s_-])mg(?:$|[\s_-])/)) return 'minigun';
+      if (has(/sniper|dmr|awp|awm|barrett|kar98|mosin|marksman|bolt_action|50cal/)) return 'sniper';
+      if (has(/revolver|magnum|python|deagle|desert|peacemaker|sheriff|cowboy|judge|hand_cannon/)) return 'revolver';
+      if (has(/smg|mac10|mac-10|mac_10|uzi|mp5|mp7|mp9|p90|vector|tec9|tec-9|ppsh|thompson|tommy|pdw|scorpion|skorpion|viper/)) return 'smg';
+      if (has(/pistol|glock|beretta|usp|m1911|1911|sidearm|luger|makarov|9mm|walther|flare|blaster|pocket|(?:^|[\s_-])m9(?:$|[\s_-])/)) return 'pistol';
+      if (has(/famas|m16|m4|ak|scar|aug|galil|carbine|rifle|assault|pulse|plasma|g36|fal|hk|tar|(?:^|[\s_-])(?:ar|br)(?:$|[\s_-])/)) {
+        return def.archetype === 'burst' ? 'burst_rifle' : 'rifle';
+      }
+      if (def.archetype === 'burst') return 'burst_rifle';
+      if ((def.damage >= 35 || (def.range ?? 0) >= 340) && def.fireRate <= 1.8) return 'sniper';
+      if ((def.mag ?? 0) >= 38 && def.fireRate >= 8) return 'minigun';
+      if ((def.mag ?? 0) >= 24 && def.fireRate >= 6) return 'smg';
+      if ((def.mag ?? 0) >= 16) return 'rifle';
+      if (def.damage >= 24 && def.fireRate <= 2.5) return 'revolver';
+      return 'pistol';
+  }
+}
 
 export function renderWeaponBuf(def: WeaponDef): { buf: PixBuf; tip: number } {
   const b = new PixBuf(WEAPON_W, WEAPON_H);
-  const P = new Painter(b, 1);
   const pr = ramp(def.look.primary), sc = ramp(def.look.secondary), ac = px(def.look.accent);
   const acr = ramp(ac);
+  const st = ramp(0x526070), dk = ramp(0x232934);
+  const set = (x: number, y: number, c: ColorLike) => b.set(Math.round(x), Math.round(y), pack(c));
+  const fr = (x: number, y: number, w: number, h: number, c: ColorLike) => {
+    const x0 = Math.round(x), y0 = Math.round(y);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) b.set(x0 + i, y0 + j, pack(c));
+  };
+  const hl = (x: number, y: number, w: number, c: ColorLike) => fr(x, y, w, 1, c);
+  const vl = (x: number, y: number, h: number, c: ColorLike) => fr(x, y, 1, h, c);
+  const ln = (x0: number, y0: number, x1: number, y1: number, c: ColorLike) => {
+    let ax = Math.round(x0), ay = Math.round(y0);
+    const bx = Math.round(x1), by = Math.round(y1);
+    const dx = Math.abs(bx - ax), dy = -Math.abs(by - ay), sx = ax < bx ? 1 : -1, sy = ay < by ? 1 : -1;
+    let err = dx + dy;
+    const p = pack(c);
+    for (let n = 0; n < 80; n++) {
+      b.set(ax, ay, p);
+      if (ax === bx && ay === by) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) { err += dy; ax += sx; }
+      if (e2 <= dx) { err += dx; ay += sy; }
+    }
+  };
+  const disc = (cx: number, cy: number, r: number, c: ColorLike) => {
+    const r2 = r * r;
+    for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++)
+      for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++)
+        if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r2) set(x, y, c);
+  };
+
   let tip = 21;
-  const y = 1; // vertical offset so the barrel line sits at row ~7
-  switch (def.archetype) {
-    case 'bullet':
-      P.box(3, 7 + y, 4, 5, sc, 1); P.box(4, 4 + y, 12, 4, pr, 1); P.box(15, 5 + y, 5, 2, ramp(0x30353f), 0);
-      P.rect(13, 3 + y, 2, 1, ac); P.rect(6, 5 + y, 5, 1, ac); tip = 20; break;
+  switch (inferWeaponShape(def)) {
+    case 'pistol':
+      fr(5, 4, 11, 3, pr.base); hl(5, 4, 11, pr.hi); hl(5, 6, 11, pr.deep);
+      set(6, 4, pr.spec); fr(8, 4, 2, 1, dk.base); hl(7, 5, 5, ac); set(14, 3, ac);
+      fr(16, 5, 2, 1, dk.base); set(17, 4, st.hi);
+      fr(5, 7, 3, 2, sc.base); fr(4, 9, 3, 3, sc.mid); vl(4, 9, 3, sc.hi);
+      set(8, 7, dk.base); set(8, 8, dk.base); set(7, 8, dk.base);
+      tip = 18; break;
+    case 'revolver':
+      set(5, 4, st.hi); set(6, 5, st.base);
+      fr(5, 6, 3, 2, sc.base); fr(4, 8, 2, 3, sc.mid); set(3, 10, sc.deep);
+      fr(8, 4, 4, 4, st.base); hl(8, 4, 4, st.hi); vl(9, 5, 2, dk.base); vl(11, 5, 2, dk.base);
+      hl(12, 4, 9, pr.hi); hl(12, 5, 9, pr.base); hl(12, 6, 6, pr.deep);
+      set(12, 5, ac); set(20, 3, ac);
+      tip = 21; break;
+    case 'smg':
+      fr(2, 5, 2, 2, dk.base); vl(2, 4, 3, st.mid);
+      fr(4, 4, 11, 4, pr.base); hl(4, 4, 11, pr.hi); hl(4, 7, 11, pr.deep); hl(6, 5, 5, ac);
+      set(5, 3, dk.base); set(13, 3, ac);
+      fr(4, 8, 3, 3, sc.base); vl(4, 8, 3, sc.mid);
+      fr(10, 8, 2, 3, dk.base); fr(11, 11, 2, 2, dk.base); vl(10, 8, 3, st.hi); set(12, 12, ac);
+      fr(15, 5, 4, 2, dk.base); set(16, 5, st.hi); set(18, 5, ac);
+      tip = 19; break;
+    case 'rifle':
+      fr(1, 5, 4, 4, sc.base); hl(1, 5, 4, sc.hi); fr(1, 7, 2, 2, sc.deep);
+      fr(5, 5, 9, 3, pr.base); hl(5, 5, 9, pr.hi); hl(5, 7, 9, pr.deep);
+      fr(6, 4, 5, 1, dk.base); set(7, 3, ac); set(17, 4, dk.base);
+      fr(5, 8, 2, 3, sc.mid); set(4, 10, sc.deep);
+      fr(10, 8, 2, 2, dk.base); fr(11, 10, 2, 2, st.mid); set(10, 9, ac);
+      fr(14, 5, 4, 3, sc.base); hl(14, 5, 4, sc.hi);
+      hl(18, 6, 4, dk.base); set(18, 5, st.hi); set(21, 5, ac); set(22, 6, dk.deep);
+      tip = 22; break;
+    case 'burst_rifle':
+      fr(1, 5, 4, 4, sc.base); fr(2, 9, 2, 3, dk.base);
+      fr(5, 4, 11, 4, pr.base); hl(5, 4, 11, pr.hi); hl(5, 7, 11, pr.deep);
+      hl(7, 5, 7, ac); set(13, 5, 0xffffff);
+      fr(7, 2, 5, 2, dk.base); hl(8, 2, 3, ac);
+      fr(6, 8, 2, 3, sc.mid);
+      fr(16, 4, 5, 3, dk.base); set(17, 5, ac); set(19, 5, ac); fr(21, 5, 2, 1, st.hi);
+      tip = 22; break;
+    case 'sniper':
+      fr(1, 5, 5, 3, sc.base); hl(2, 4, 3, sc.hi); fr(1, 8, 2, 2, sc.deep);
+      fr(6, 5, 7, 2, pr.base); hl(6, 5, 7, pr.hi);
+      fr(7, 2, 7, 2, dk.base); vl(8, 4, 1, st.mid); vl(12, 4, 1, st.mid);
+      set(7, 2, ac); set(13, 2, ac); set(13, 3, 0xffffff);
+      fr(6, 7, 2, 3, sc.mid); fr(9, 7, 2, 2, dk.base);
+      hl(13, 5, 9, dk.base); hl(13, 4, 6, st.hi);
+      fr(21, 4, 2, 3, st.base); set(22, 5, ac);
+      ln(16, 6, 17, 9, dk.base);
+      tip = 22; break;
+    case 'minigun':
+      fr(3, 2, 6, 1, dk.base); set(3, 3, st.mid); set(8, 3, st.mid);
+      fr(2, 4, 8, 5, pr.base); hl(2, 4, 8, pr.hi); hl(2, 8, 8, pr.deep); hl(4, 6, 4, ac);
+      fr(4, 9, 5, 3, sc.base); hl(5, 9, 3, 0xffd24a);
+      hl(10, 4, 12, st.hi); hl(10, 5, 11, dk.deep); hl(10, 6, 12, pr.hi); hl(10, 7, 11, dk.deep); hl(10, 8, 12, st.base);
+      fr(14, 3, 2, 6, sc.mid); fr(19, 3, 2, 6, ac);
+      tip = 22; break;
     case 'shotgun':
-      P.box(0, 5 + y, 7, 5, sc, 1); P.box(6, 4 + y, 6, 5, pr, 1); P.box(7, 9 + y, 8, 3, sc, 1);
-      P.box(11, 4 + y, 12, 2, ramp(0x2c3038), 0); P.box(11, 6 + y, 10, 2, ramp(0x3a3f4a), 0); P.rect(22, 3 + y, 1, 1, ac); tip = 23; break;
-    case 'burst':
-      P.box(3, 4 + y, 14, 5, pr, 1); P.box(8, 9 + y, 3, 4, sc, 0); P.box(17, 5 + y, 6, 3, ramp(0x2c3038), 0);
-      P.rect(6, 5.6 + y, 9, 1, ac); P.box(0, 5 + y, 4, 4, sc, 1); P.rect(10, 3 + y, 3, 1, acr.hi); tip = 23; break;
-    case 'melee_arc':
-      P.box(0, 6 + y, 6, 3, sc, 1); P.rect(6, 4 + y, 2, 7, ac);
-      P.box(8, 5.4 + y, 14, 3, pr, 0); P.rect(8, 5.4 + y, 14, 1, pr.spec); P.rect(22, 6.4 + y, 1, 1, pr.hi); tip = 23; break;
+      fr(1, 7, 4, 3, sc.base); fr(3, 6, 3, 2, sc.hi); set(1, 9, sc.deep);
+      fr(6, 4, 5, 4, pr.base); hl(6, 4, 5, pr.hi); hl(6, 7, 5, pr.deep); set(8, 5, ac);
+      fr(11, 4, 11, 2, dk.base); hl(11, 4, 11, st.hi); set(21, 3, ac);
+      hl(11, 6, 9, st.base);
+      fr(13, 6, 5, 2, sc.base); set(14, 7, sc.deep); set(16, 7, sc.deep);
+      tip = 22; break;
+    case 'autoshotgun':
+      fr(1, 4, 4, 4, sc.base); hl(1, 4, 4, sc.hi);
+      fr(5, 3, 13, 4, pr.base); hl(5, 3, 13, pr.hi); hl(5, 6, 13, pr.deep); hl(7, 4, 7, ac);
+      disc(11, 9, 2.7, dk.base); disc(11, 9, 1.5, sc.base); set(11, 9, ac);
+      fr(5, 7, 2, 3, sc.mid);
+      fr(18, 3, 4, 4, dk.base); hl(18, 3, 4, st.hi); set(21, 4, ac);
+      tip = 22; break;
+    case 'sword':
+      fr(1, 6, 2, 2, ac); fr(3, 6, 3, 2, sc.base); set(4, 6, sc.deep);
+      fr(6, 3, 2, 8, ac); vl(6, 3, 8, acr.hi);
+      fr(8, 5, 11, 4, pr.base); hl(8, 5, 12, pr.spec); hl(8, 6, 10, pr.hi); hl(8, 7, 9, pr.mid); hl(8, 8, 11, pr.deep);
+      fr(19, 6, 2, 2, pr.hi); set(21, 6, pr.spec); set(22, 7, 0xffffff);
+      tip = 22; break;
+    case 'katana':
+      fr(1, 7, 5, 2, sc.base); set(2, 7, ac); set(4, 7, ac); set(1, 8, sc.deep);
+      fr(6, 5, 1, 5, ac); set(6, 5, 0xfff0a8);
+      fr(7, 6, 5, 2, pr.base); hl(7, 6, 5, pr.spec); hl(7, 8, 4, dk.base);
+      fr(11, 5, 6, 2, pr.base); hl(11, 5, 6, pr.spec); hl(11, 6, 6, pr.mid); hl(11, 7, 5, dk.base);
+      fr(16, 4, 4, 2, pr.hi); hl(16, 4, 4, 0xffffff);
+      fr(20, 3, 2, 2, 0xffffff); set(22, 2, pr.spec);
+      tip = 22; break;
+    case 'greatsword':
+      fr(1, 6, 2, 2, ac); fr(3, 6, 3, 2, sc.base);
+      fr(6, 3, 2, 8, sc.mid); set(6, 3, ac); set(6, 10, ac);
+      fr(8, 4, 11, 6, pr.base); hl(8, 4, 12, pr.spec); hl(8, 5, 11, pr.hi); hl(8, 9, 11, pr.deep);
+      hl(10, 6, 7, ac); set(10, 7, 0xffffff);
+      fr(19, 5, 2, 4, pr.hi); fr(21, 6, 2, 2, pr.spec);
+      tip = 22; break;
+    case 'dagger':
+      fr(3, 6, 4, 2, sc.base); fr(7, 5, 1, 4, ac);
+      fr(8, 5, 5, 3, pr.base); hl(8, 5, 6, pr.spec); fr(13, 6, 4, 1, 0xffffff); set(17, 6, pr.spec);
+      tip = 17; break;
+    case 'kunai':
+      hl(2, 5, 3, ac); hl(2, 7, 3, ac); set(2, 6, ac); set(4, 6, ac);
+      hl(5, 6, 4, sc.base);
+      fr(9, 5, 4, 3, pr.base); fr(10, 4, 3, 5, pr.hi); fr(13, 5, 3, 3, pr.base); fr(16, 6, 3, 1, pr.spec);
+      tip = 19; break;
+    case 'axe':
+      fr(1, 6, 17, 2, sc.base); hl(1, 6, 17, sc.hi); set(1, 7, ac);
+      fr(14, 5, 4, 4, dk.base);
+      fr(13, 2, 7, 3, pr.base); fr(14, 8, 6, 4, pr.base);
+      hl(15, 2, 4, pr.spec); fr(13, 9, 6, 3, pr.base);
+      vl(19, 2, 4, 0xffffff); vl(20, 3, 8, pr.spec); vl(19, 9, 3, 0xffffff);
+      set(20, 2, ac); set(20, 11, ac);
+      tip = 21; break;
+    case 'hammer':
+      fr(1, 6, 14, 2, sc.base); hl(1, 6, 14, sc.hi); fr(1, 5, 2, 4, ac);
+      fr(14, 2, 7, 10, pr.base); hl(14, 2, 7, pr.spec); hl(14, 11, 7, pr.deep);
+      vl(14, 2, 10, sc.mid); vl(20, 2, 10, st.hi);
+      fr(16, 5, 3, 4, ac); set(17, 6, 0xffffff);
+      tip = 21; break;
+    case 'spear':
+      fr(1, 6, 2, 2, ac); hl(3, 6, 12, sc.hi); hl(3, 7, 12, sc.base);
+      fr(14, 5, 2, 4, ac); set(14, 9, ac); set(13, 10, ac);
+      fr(16, 5, 3, 4, pr.base); hl(16, 5, 4, pr.spec); hl(16, 8, 3, pr.deep);
+      fr(19, 6, 3, 2, pr.hi); set(22, 6, 0xffffff);
+      tip = 22; break;
+    case 'scythe':
+      ln(2, 9, 17, 3, sc.base); ln(2, 10, 17, 4, sc.mid); set(2, 9, ac);
+      fr(16, 2, 3, 3, dk.base);
+      ln(18, 2, 21, 5, pr.mid); ln(21, 5, 20, 10, pr.base); ln(20, 10, 16, 12, pr.hi);
+      fr(17, 3, 3, 2, pr.base); fr(18, 5, 2, 4, pr.hi); fr(17, 9, 2, 2, pr.spec);
+      ln(17, 4, 19, 6, ac); ln(19, 6, 18, 9, ac); set(16, 11, 0xffffff);
+      tip = 21; break;
+    case 'whip':
+      fr(2, 7, 5, 2, sc.base); set(7, 6, ac); set(7, 9, ac);
+      ln(7, 7, 10, 4, pr.base); ln(10, 4, 14, 9, pr.hi); ln(14, 9, 18, 4, pr.base); ln(18, 4, 21, 6, ac);
+      fr(21, 5, 2, 2, 0xffffff);
+      tip = 22; break;
     case 'boomerang':
-      P.line(14, 2 + y, 8, 7 + y, def.look.primary, 3); P.line(8, 7 + y, 14, 12 + y, def.look.primary, 3);
-      P.line(14, 2 + y, 8, 7 + y, ac, 1); P.line(8, 7 + y, 14, 12 + y, ac, 1);
-      P.ell(8.5, 7.4 + y, 2, 2, acr, true); tip = 15; break;
+      ln(16, 2, 7, 7, pr.base); ln(15, 2, 6, 7, pr.hi); ln(17, 2, 8, 7, pr.deep);
+      ln(7, 7, 16, 12, pr.base); ln(6, 7, 15, 12, pr.hi); ln(8, 7, 17, 12, pr.deep);
+      ln(14, 3, 8, 7, ac); ln(8, 7, 14, 11, ac);
+      fr(15, 2, 3, 1, 0xffffff); fr(15, 11, 3, 1, 0xffffff);
+      tip = 18; break;
+    case 'shuriken':
+      disc(12, 7, 2.6, pr.base); b.set(12, 7, 0);
+      fr(11, 2, 2, 4, pr.hi); set(12, 1, 0xffffff); set(13, 3, ac);
+      fr(11, 8, 2, 4, pr.mid); set(11, 12, 0xffffff); set(10, 10, ac);
+      fr(14, 6, 4, 2, pr.hi); set(18, 7, 0xffffff); set(16, 5, ac);
+      fr(6, 6, 4, 2, pr.mid); set(5, 6, 0xffffff); set(7, 8, ac);
+      tip = 18; break;
+    case 'chakram':
+      fr(4, 6, 4, 2, sc.base);
+      for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) {
+        const d = Math.hypot(dx, dy);
+        if (d >= 2.8 && d <= 5.1) set(13 + dx, 7 + dy, d < 3.6 ? ac : (dx + dy < 0 ? pr.spec : pr.base));
+      }
+      set(13, 2, 0xffffff); set(18, 7, ac); set(13, 12, ac);
+      tip = 18; break;
+    case 'sawblade':
+      fr(2, 6, 5, 2, sc.base);
+      for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+        if (dx * dx + dy * dy <= 16) set(12 + dx, 7 + dy, dx + dy < -2 ? pr.hi : dx + dy > 2 ? pr.mid : pr.base);
+      }
+      disc(12, 7, 1.5, sc.base); set(12, 7, ac);
+      for (const [tx, ty] of [[12, 2], [16, 3], [17, 7], [16, 11], [12, 12], [8, 11], [7, 7], [8, 3]]) set(tx, ty, pr.spec);
+      tip = 18; break;
+    case 'ring_blades':
+      fr(2, 6, 5, 2, sc.base);
+      disc(12, 7, 2.2, ac); set(11, 6, 0xffffff);
+      fr(10, 2, 4, 2, pr.spec); set(14, 2, ac);
+      fr(16, 8, 3, 2, pr.spec); set(19, 9, ac);
+      fr(8, 10, 3, 2, pr.spec); set(7, 11, ac);
+      tip = 19; break;
     case 'laser':
-      P.box(0, 6 + y, 5, 5, sc, 1); P.box(4, 5 + y, 15, 4, pr, 1);
-      for (const cx of [7, 10, 13]) P.rect(cx, 3 + y, 1, 8, ac);
-      P.box(19, 5.4 + y, 4, 3, acr, 0); P.dot(22, 6 + y, 0xffffff); tip = 23; break;
-    case 'lob_aoe':
-      P.box(2, 4 + y, 16, 6, pr, 2); P.box(17, 2.6 + y, 5, 9, ramp(0x30353f), 1); P.rect(18, 5 + y, 3, 4, 0x0e0a18);
-      P.box(7, 10 + y, 3, 3, sc, 0); P.rect(5, 4 + y, 1, 6, ac); P.rect(12, 4 + y, 1, 6, ac); tip = 22; break;
-    case 'chain_lightning':
-      P.box(0, 7 + y, 9, 3, sc, 1); P.box(8, 5 + y, 3, 7, pr, 1);
-      P.ell(14.5, 7.6 + y, 4, 4, acr, true); P.rect(18, 3 + y, 4, 1, ac); P.rect(18, 11 + y, 4, 1, ac); P.rect(21, 2 + y, 1, 2, 0xffffff); P.rect(21, 11 + y, 1, 2, 0xffffff); tip = 22; break;
-    case 'orbit':
-      P.box(2, 6 + y, 6, 3, sc, 1); P.ell(13.5, 7.6 + y, 5.5, 5.5, pr, true);
-      P.ell(13.5, 7.6 + y, 2.6, 2.6, acr, true);
-      P.rect(19, 7 + y, 3, 1, pr.spec); P.rect(13, 1.4 + y, 1, 3, pr.spec); P.rect(13, 11.4 + y, 1, 3, pr.spec); tip = 19; break;
+      fr(1, 5, 4, 4, sc.base);
+      fr(5, 4, 6, 5, pr.base); hl(5, 4, 6, pr.hi);
+      fr(11, 5, 7, 3, ac); hl(11, 6, 7, 0xffffff);
+      vl(12, 4, 5, dk.base); vl(15, 4, 5, dk.base); vl(18, 4, 5, st.hi);
+      fr(19, 5, 3, 3, sc.base); set(22, 6, 0xffffff);
+      fr(5, 9, 2, 3, sc.mid);
+      tip = 22; break;
+    case 'railgun':
+      fr(1, 4, 5, 5, sc.base); fr(2, 6, 2, 2, ac);
+      fr(6, 4, 5, 4, pr.base); hl(6, 4, 5, pr.hi); fr(6, 8, 2, 3, dk.base);
+      fr(11, 3, 11, 2, pr.base); hl(11, 3, 11, pr.spec);
+      hl(11, 5, 11, ac); set(13, 5, 0xffffff); set(17, 5, 0xffffff); set(21, 5, 0xffffff);
+      fr(11, 6, 11, 2, st.base); hl(11, 7, 11, dk.base);
+      tip = 22; break;
+    case 'staff':
+      fr(1, 6, 15, 2, sc.base); hl(1, 6, 15, sc.hi); set(1, 7, ac);
+      fr(15, 4, 3, 1, pr.hi); fr(15, 9, 3, 1, pr.hi); fr(15, 5, 2, 4, pr.base);
+      fr(17, 5, 4, 4, ac); fr(18, 4, 2, 6, ac); set(21, 6, 0xffffff); set(18, 5, 0xffffff);
+      tip = 21; break;
+    case 'orb':
+      fr(4, 9, 6, 2, sc.base); set(3, 8, pr.hi); set(10, 8, pr.hi);
+      disc(12, 6, 3.8, pr.base); disc(11, 5, 2.2, ac); set(10, 4, 0xffffff);
+      set(17, 4, ac); set(18, 8, ac); set(6, 3, ac);
+      tip = 17; break;
+    case 'grenade_launcher':
+      fr(1, 6, 4, 3, sc.base);
+      fr(6, 3, 7, 6, sc.base); hl(6, 3, 7, sc.hi); vl(8, 3, 6, dk.base); vl(11, 3, 6, dk.base); hl(6, 5, 7, ac);
+      fr(5, 9, 2, 3, dk.base);
+      fr(13, 4, 8, 4, pr.base); hl(13, 4, 8, pr.hi); fr(20, 4, 2, 4, dk.deep);
+      tip = 21; break;
+    case 'rpg':
+      fr(1, 4, 3, 6, dk.base); hl(1, 4, 3, st.hi);
+      fr(4, 5, 13, 4, pr.base); hl(4, 5, 13, pr.hi); hl(4, 8, 13, pr.deep);
+      fr(7, 9, 2, 3, sc.base); fr(12, 9, 2, 2, sc.base);
+      set(9, 4, dk.base); set(9, 3, ac);
+      fr(17, 4, 2, 6, ac); fr(19, 5, 2, 4, ac); fr(21, 6, 2, 2, 0xffffff);
+      tip = 22; break;
+    case 'mortar':
+      fr(2, 9, 7, 2, dk.base); fr(3, 8, 5, 1, st.mid);
+      ln(5, 8, 17, 2, pr.base); ln(5, 9, 17, 3, pr.mid); ln(6, 7, 18, 1, pr.hi); ln(7, 10, 19, 4, pr.deep);
+      fr(17, 1, 3, 4, sc.base); set(19, 2, ac);
+      ln(12, 6, 15, 11, dk.base);
+      tip = 20; break;
+    case 'cannon':
+      fr(1, 6, 2, 2, sc.base);
+      fr(3, 4, 6, 6, pr.base); fr(9, 5, 9, 4, pr.base); hl(3, 4, 15, pr.hi); vl(7, 4, 6, ac);
+      fr(18, 3, 4, 8, dk.base); hl(18, 3, 4, st.hi); fr(21, 4, 1, 6, 0x0b0812);
+      tip = 22; break;
+    case 'bomb':
+      disc(11, 8, 4.2, pr.base); disc(9.5, 6.5, 1.8, pr.hi); set(9, 5.5, 0xffffff);
+      fr(9, 2, 4, 2, sc.base);
+      set(12, 1, 0xc8a060); set(14, 2, ac); set(15, 1, 0xffffff); set(15, 3, 0xffd24a);
+      tip = 15; break;
+    case 'tesla':
+      fr(1, 6, 5, 3, sc.base);
+      fr(6, 5, 7, 4, pr.base); vl(7, 4, 6, sc.hi); vl(9, 4, 6, sc.hi); vl(11, 4, 6, sc.hi);
+      fr(13, 5, 3, 4, ac); set(14, 6, 0xffffff);
+      fr(16, 2, 5, 1, st.hi); set(16, 3, st.base); set(21, 3, ac);
+      fr(16, 11, 5, 1, st.base); set(16, 10, st.base); set(21, 10, ac);
+      set(20, 5, 0xffffff); set(19, 7, ac); set(20, 8, 0xffffff);
+      tip = 21; break;
     case 'mine':
-      P.box(1, 7 + y, 5, 3, sc, 1); P.box(4, 8 + y, 12, 4, sc, 1);
-      P.ell(11, 6 + y, 5, 3, pr, true); P.rect(10, 4 + y, 2, 2, ac); P.dot(10, 4 + y, 0xffffff); tip = 17; break;
+      fr(1, 7, 4, 2, sc.base);
+      fr(5, 6, 13, 4, pr.base); fr(7, 4, 9, 2, sc.base); hl(5, 6, 13, pr.hi); hl(5, 9, 13, pr.deep);
+      fr(10, 3, 3, 2, ac); set(11, 3, 0xffffff);
+      set(6, 7, ac); set(16, 7, ac);
+      tip = 18; break;
+    case 'turret_box':
+      fr(4, 5, 13, 6, pr.base); hl(4, 5, 13, pr.hi); fr(6, 7, 9, 3, dk.base); hl(7, 8, 4, ac);
+      fr(17, 6, 4, 2, st.hi); vl(13, 1, 4, st.base); set(13, 1, ac);
+      tip = 21; break;
     case 'flamethrower':
-      P.box(0, 3 + y, 7, 9, pr, 2); P.rect(1, 6 + y, 5, 1, ac); P.box(6, 8 + y, 4, 3, sc, 0);
-      P.box(8, 5.4 + y, 12, 3, ramp(0x30353f), 0); P.box(19, 4 + y, 4, 5, ramp(0x454a56), 0); P.rect(22, 5.5 + y, 2, 2, ac); tip = 23; break;
-    case 'drone_summon':
-      P.box(2, 6 + y, 14, 6, pr, 2); P.rect(4, 7.4 + y, 7, 3, 0x0e0a18); P.rect(5, 8 + y, 5, 1, ac);
-      P.rect(14, 1 + y, 1, 6, sc.base); P.ell(14.5, 1 + y, 1.6, 1.6, acr, true); P.rect(12, 8 + y, 3, 2, acr.base); tip = 17; break;
+      fr(1, 3, 6, 8, pr.base); hl(1, 3, 6, pr.spec); hl(2, 6, 4, ac); fr(1, 10, 6, 1, pr.deep);
+      fr(6, 9, 4, 2, dk.base); set(9, 8, sc.base);
+      fr(7, 5, 12, 3, st.base); hl(7, 5, 12, st.hi); fr(17, 4, 3, 5, dk.base);
+      fr(20, 5, 2, 3, ac); set(22, 6, 0xffffff);
+      tip = 22; break;
+    case 'sprayer':
+      fr(2, 2, 6, 7, ac); vl(3, 3, 4, 0xffffff); fr(2, 2, 6, 1, st.hi);
+      fr(6, 6, 7, 4, pr.base); hl(6, 6, 7, pr.hi);
+      fr(13, 6, 5, 2, st.base); fr(18, 4, 3, 6, pr.base); vl(20, 4, 6, ac);
+      tip = 21; break;
+    case 'drone':
+      fr(7, 5, 10, 5, pr.base); hl(7, 5, 10, pr.hi); fr(10, 7, 5, 2, 0x0a1018); hl(11, 7, 3, ac);
+      fr(3, 5, 4, 2, sc.base); vl(3, 3, 2, st.base); hl(1, 3, 5, ac);
+      fr(17, 5, 4, 2, sc.base); vl(20, 3, 2, st.base); hl(18, 3, 5, ac);
+      fr(11, 10, 3, 2, dk.base); set(13, 11, ac);
+      tip = 21; break;
     default:
-      P.box(2, 5 + y, 16, 4, pr, 1);
+      fr(4, 5, 14, 3, pr.base); hl(4, 5, 14, pr.hi); fr(5, 8, 3, 3, sc.base);
   }
   outline(b);
   return { buf: b, tip };
