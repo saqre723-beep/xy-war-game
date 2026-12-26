@@ -1,9 +1,162 @@
-import { useState, type ReactNode } from 'react';
-import { ENEMIES, HEROES, WEAPONS, WORLDS } from '../game/data/autoLoader';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ENEMIES, HEROES, WEAPONS, WORLDS, getEnemy } from '../game/data/autoLoader';
+import {
+  getGlow,
+  getGroundTiles,
+  getPropSprite,
+  getShadow,
+  getSpriteSet,
+  getVignette,
+  hashStr,
+  mulberry32,
+  tileVariant,
+} from '../game/pixel/composer';
+import type { WorldDef } from '../game/types';
 import { META_INFO, META_MAX, metaCost, updateSave, type MetaKey, type SaveData } from '../game/save';
-import { RARITY_AR, RARITY_COLOR } from '../game/pixel/palette';
+import { RARITY_AR, RARITY_COLOR, css } from '../game/pixel/palette';
 import { sfx } from '../game/audio/sfx';
 import { AmmoBadge, ARCH_LABEL, PxButton, SpriteImg, Toggle, WeaponIcon, fmtTime, rarityStyle } from './ui';
+
+function WorldPreview({ world }: { world: WorldDef }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const cv = ref.current;
+    const ctx = cv?.getContext('2d');
+    if (!cv || !ctx) return;
+    ctx.imageSmoothingEnabled = false;
+    const W = 160, H = 64, g = world.ground;
+    const seed = hashStr(world.id);
+    const rnd = mulberry32(seed);
+
+    ctx.fillStyle = css(g.a);
+    ctx.fillRect(0, 0, W, H);
+
+    // 1. Ground tiles
+    const tiles = getGroundTiles(g.style, g.a, g.b, g.accent);
+    for (let ty = 0; ty < 2; ty++) {
+      for (let tx = 0; tx < 5; tx++) {
+        const v = tileVariant(tx + (seed % 17), ty + (seed % 11)) % tiles.length;
+        ctx.drawImage(tiles[v], tx * 32, ty * 32);
+      }
+    }
+
+    // 2. Flanking world props
+    const slots = [
+      { x: 20, y: 50 },
+      { x: 140, y: 50 },
+      { x: 40, y: 36 },
+      { x: 120, y: 36 },
+    ];
+    if (world.props.length > 0) {
+      slots.forEach((sl, i) => {
+        const sp = world.props[i % world.props.length];
+        const spr = getPropSprite({ ...sp, scale: Math.min(1, sp.scale ?? 1) }, i % 3);
+        const dx = Math.round(sl.x - spr.w / 2);
+        const dy = Math.round(sl.y - spr.h);
+        if (spr.glow !== undefined) {
+          const gl = getGlow(spr.glow, 16);
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = 0.65;
+          ctx.drawImage(gl, Math.round(sl.x - gl.width / 2), Math.round(dy + spr.glowY - gl.height / 2));
+          ctx.restore();
+        }
+        ctx.drawImage(spr.canvas, dx, dy);
+      });
+    }
+
+    // 3. Enemies & boss showcase
+    const drawUnit = (id: string, cx: number, footY: number, maxH: number) => {
+      const def = getEnemy(id);
+      if (!def) return;
+      const set = getSpriteSet(def.sprite);
+      const scale = set.S > maxH ? maxH / set.S : 1;
+      const dw = Math.max(8, Math.round(set.S * scale));
+      const dh = Math.max(8, Math.round(set.S * scale));
+      const sh = getShadow(Math.round(dw * 0.62));
+      ctx.drawImage(sh, Math.round(cx - sh.width / 2), Math.round(footY - sh.height / 2));
+      ctx.drawImage(
+        set.frames[0],
+        Math.round(cx - dw / 2),
+        Math.round(footY - set.foot * scale - set.float * scale * 0.35),
+        dw,
+        dh,
+      );
+    };
+
+    const regIds: string[] = [];
+    for (const wv of world.waves) {
+      for (const m of wv.mix) {
+        if (m.id !== world.boss.enemy && !regIds.includes(m.id)) {
+          regIds.push(m.id);
+          if (regIds.length >= 2) break;
+        }
+      }
+      if (regIds.length >= 2) break;
+    }
+    if (regIds[0]) drawUnit(regIds[0], 50, 56, 26);
+    if (regIds[1]) drawUnit(regIds[1], 110, 56, 26);
+
+    const bossId = getEnemy(world.boss.enemy) ? world.boss.enemy : regIds[0];
+    if (bossId) drawUnit(bossId, 80, 57, 46);
+
+    // 4. Static weather snapshot
+    const wt = world.weather;
+    if (wt !== 'none') {
+      const n = Math.round(18 * (world.weatherDensity ?? 0.7));
+      ctx.save();
+      for (let i = 0; i < n; i++) {
+        const wx = Math.floor(rnd() * W);
+        const wy = Math.floor(rnd() * H);
+        if (wt === 'rain') {
+          ctx.fillStyle = 'rgba(160,220,255,0.45)';
+          ctx.fillRect(wx, wy, 1, 5);
+        } else if (wt === 'snow') {
+          ctx.fillStyle = 'rgba(240,250,255,0.85)';
+          ctx.fillRect(wx, wy, 2, 2);
+        } else if (wt === 'embers') {
+          ctx.fillStyle = i % 2 ? '#ff9a3a' : '#ffe45a';
+          ctx.fillRect(wx, wy, 1, 1);
+        } else if (wt === 'sand') {
+          ctx.fillStyle = 'rgba(245,205,130,0.45)';
+          ctx.fillRect(wx, wy, 5, 1);
+        } else if (wt === 'spores') {
+          ctx.fillStyle = 'rgba(145,255,110,0.75)';
+          ctx.fillRect(wx, wy, 2, 2);
+        } else if (wt === 'neon_sparks') {
+          ctx.fillStyle = i % 2 ? '#2ff0c0' : '#ff4fd8';
+          ctx.fillRect(wx, wy, 2, 1);
+        } else if (wt === 'void_dust') {
+          ctx.fillStyle = i % 2 ? 'rgba(200,150,255,0.75)' : 'rgba(255,90,130,0.6)';
+          ctx.fillRect(wx, wy, 1, 1);
+        }
+      }
+      ctx.restore();
+    }
+
+    // 5. Fog tint + pixel vignette
+    if ((world.fogAlpha ?? 0) > 0) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.22, world.fogAlpha ?? 0);
+      ctx.fillStyle = css(world.fog);
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
+    const vig = getVignette(W, H, Math.min(0.65, world.vignette ?? 0.4), world.fog);
+    ctx.drawImage(vig, 0, 0);
+  }, [world]);
+
+  return (
+    <canvas
+      ref={ref}
+      width={160}
+      height={64}
+      className="block h-full w-full"
+      style={{ objectFit: 'cover', imageRendering: 'pixelated' }}
+    />
+  );
+}
 
 export function PanelShell({ title, ar, coins, onBack, children, tabs }: { title: string; ar: string; coins: number; onBack: () => void; children: ReactNode; tabs?: ReactNode }) {
   return (
@@ -112,10 +265,17 @@ export function WorldsPanel({ save, onBack }: { save: SaveData; onBack: () => vo
           const owned = save.unlockedWorlds.includes(w.id), sel = save.selectedWorld === w.id, best = save.best[w.id];
           return (
             <div key={w.id} className="px-panel flex shrink-0 flex-col gap-1.5 p-2" style={{ width: 'calc(var(--u) * 70)', minWidth: 230, borderColor: sel ? '#2ff0c0' : undefined }}>
-              <div className="relative overflow-hidden" style={{ height: 'calc(var(--u) * 20)', background: `linear-gradient(135deg, ${String(w.ground.a)}, ${String(w.ground.b)})`, border: '2px solid #05090c' }}>
-                <div className="absolute inset-x-0 bottom-0" style={{ height: 4, background: String(w.ground.accent), boxShadow: `0 0 12px ${String(w.ground.accent)}` }} />
-                <div className="t-xs absolute right-1 top-1 px-chip">{w.weather.toUpperCase().replace('_', ' ')}</div>
-                <div className="t-xs absolute left-1 top-1 px-chip">{w.ground.style.toUpperCase()}</div>
+              <div
+                className="relative overflow-hidden"
+                style={{ height: 'calc(var(--u) * 22)', minHeight: 78, background: css(w.ground.a), border: '2px solid #05090c' }}
+              >
+                <WorldPreview world={w} />
+                <div
+                  className="absolute inset-x-0 bottom-0"
+                  style={{ height: 3, background: css(w.ground.accent), boxShadow: `0 0 10px ${css(w.ground.accent)}` }}
+                />
+                <div className="t-xs absolute right-1 top-1 px-chip" style={{ background: 'rgba(5,9,12,0.82)' }}>{w.weather.toUpperCase().replace('_', ' ')}</div>
+                <div className="t-xs absolute left-1 top-1 px-chip" style={{ background: 'rgba(5,9,12,0.82)' }}>{w.ground.style.toUpperCase()}</div>
               </div>
               <div className="t-md px-shadow">{w.name} <span className="rtl-box t-sm text-[#cfe0e6]" dir="rtl">{w.nameAr}</span></div>
               <div className="rtl-box t-xs text-[#9fb8c2]" dir="rtl">{w.descAr}</div>
