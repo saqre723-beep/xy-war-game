@@ -12,34 +12,59 @@ import type { Engine } from './Engine';
 import { LW, LH, newStatus, type Enemy } from './entities';
 import { addZone, damageEnemy, killEnemy } from './combat';
 
-// ── إعدادات سرعة الرسبنة وعدد الوحوش وصعوبة الحلقات (HARDCORE) ─────────────
-export const MAX_ENEMIES = 55;          // سقف الوحوش بالويف الأول (يزيد كل ويف)
-export const MAX_ENEMIES_HARD = 105;    // أقصى سقف وحوش بالويفات العالية
-const SPAWN_INTERVAL_MULT = 1.15;       // كل ما كبر الرقم، أبطأ تصير الرسبنة
-const BURST_MULT = 0.8;                // نسبة عدد الوحوش في كل دفعة
-const MAX_BURST = 7;                    // أقصى عدد وحوش في الدفعة بأول دورة
-const MIN_INTERVAL = 1.0;               // أقل فاصل زمني بين دفعتين (بالثواني)
+// ── Hardcore wave scaling + density ──────────────────────────────────────────
+export const MAX_ENEMIES = 55;          // Wave 1 cap (scales up to MAX_ENEMIES_CAP)
+export const MAX_ENEMIES_CAP = 120;
+export const BASE_ENEMY_HP_MULT = 2.0;  // 2.0x base HP from Wave 1
+export const BASE_ENEMY_DMG_MULT = 2.0; // 2.0x base damage from Wave 1
+export const HP_GROWTH_PER_WAVE = 0.22; // +22% HP per wave (no cap)
+export const DMG_GROWTH_PER_WAVE = 0.12; // +12% damage per wave
+export const DMG_MULT_CAP = 4.0;        // damage step capped at 4.0x (on top of the 2.0x base)
+export const SPD_GROWTH_PER_WAVE = 0.04; // +4% speed per wave
+export const SPD_MULT_CAP = 1.55;       // speed capped at 1.55x
+const SPAWN_INTERVAL_MULT = 1.15;
+const BURST_MULT = 0.8;
+const MAX_BURST = 7;                    // Wave 1 max burst (rises every 2 waves)
+const MAX_BURST_CAP = 14;
+const MIN_INTERVAL = 0.45;              // lowest spawn-interval floor at high waves
+const XP_GROWTH_PER_WAVE = 0.06;
 
-// ── HARDCORE: brutal per-wave scaling ────────────────────────────────────────
-// Wave 1 already starts at 2.0x HP and 2.0x damage. Every single wave after:
-// HP +22%, damage +12% (total capped at 4.0x), speed +4% (capped at 1.55x),
-// contact cooldown tightened down to a 0.35s floor.
-export interface WaveScale { hp: number; dmg: number; speed: number; contactCD: number }
+export interface WaveEnemyMults { hp: number; dmg: number; spd: number }
 
-export function computeWaveScale(wave: number): WaveScale {
-  const w = Math.max(1, Math.floor(wave) || 1);
+/** Enemy multipliers for a 1-based global wave number. */
+export function waveEnemyMults(wave: number): WaveEnemyMults {
+  const w = Math.max(1, wave);
   return {
-    hp: 2.0 * Math.pow(1.22, w - 1),
-    dmg: Math.min(4.0, 2.0 * Math.pow(1.12, w - 1)),
-    speed: Math.min(1.55, Math.pow(1.04, w - 1)),
-    contactCD: Math.max(0.35, 0.7 - (w - 1) * 0.02),
+    hp: BASE_ENEMY_HP_MULT * (1 + HP_GROWTH_PER_WAVE * (w - 1)),
+    dmg: BASE_ENEMY_DMG_MULT * Math.min(DMG_MULT_CAP, 1 + DMG_GROWTH_PER_WAVE * (w - 1)),
+    spd: Math.min(SPD_MULT_CAP, 1 + SPD_GROWTH_PER_WAVE * (w - 1)),
   };
 }
 
-// Progressive crowd cap: 55 on Wave 1 → 95 on Wave 11 → 105 hard ceiling.
+export function scaleEnemyDefForWave(def: EnemyDef, wave: number): EnemyDef {
+  const m = waveEnemyMults(wave), w = Math.max(1, wave);
+  return {
+    ...def,
+    hp: Math.max(1, Math.round(def.hp * m.hp)),
+    damage: Math.max(1, Math.round(def.damage * m.dmg)),
+    speed: Math.max(1, Math.round(def.speed * m.spd)),
+    xp: Math.max(1, Math.round(def.xp * (1 + XP_GROWTH_PER_WAVE * (w - 1)))),
+  };
+}
+
 export function maxEnemiesForWave(wave: number): number {
-  const w = Math.max(1, Math.floor(wave) || 1);
-  return Math.min(MAX_ENEMIES_HARD, MAX_ENEMIES + (w - 1) * 4);
+  const w = Math.max(1, wave);
+  return Math.min(MAX_ENEMIES_CAP, MAX_ENEMIES + Math.round((w - 1) * 3.5));
+}
+
+/** Contact-damage cooldown tightens as waves climb (0.7s → 0.35s). */
+export function contactCooldownForWave(wave: number): number {
+  return Math.max(0.35, 0.7 - (Math.max(1, wave) - 1) * 0.025);
+}
+
+/** Ranged-enemy fire-rate multiplier tightens as waves climb (1.0x → 0.5x delay). */
+export function rangedFireDelayScale(wave: number): number {
+  return Math.max(0.5, 1 - (Math.max(1, wave) - 1) * 0.03);
 }
 
 // دفعات الوحوش الجديدة — كل ويفين تنفتح دفعة جديدة تلقائياً
@@ -55,20 +80,6 @@ const E4_TIERS: string[][] = [
 let lastSpawnAngle = 0;
 const announcedTier = new WeakMap<Engine, number>();
 
-function scaleDefForWave(def: EnemyDef, scale: WaveScale, wave: number): EnemyDef {
-  const xpMult = 1 + Math.max(0, wave - 1) * 0.12;
-  // ranged enemies fire faster in higher waves (fireRate is their cooldown)
-  const fireMult = Math.max(0.55, 1 - Math.max(0, wave - 1) * 0.03);
-  const out: EnemyDef = {
-    ...def,
-    damage: Math.max(1, Math.round(def.damage * scale.dmg)),
-    speed: Math.round(def.speed * scale.speed),
-    xp: Math.max(1, Math.round(def.xp * xpMult)),
-  };
-  if (def.fireRate !== undefined) out.fireRate = def.fireRate * fireMult;
-  return out;
-}
-
 function pickInvaders(eng: Engine): string[] {
   const worldIds = new Set<string>();
   for (const wv of eng.world.waves) for (const m of wv.mix) worldIds.add(m.id);
@@ -76,7 +87,7 @@ function pickInvaders(eng: Engine): string[] {
   const outside = allRegular.filter((d) => !worldIds.has(d.id));
   const pool = outside.length > 0 ? outside : allRegular;
   if (pool.length === 0) return [];
-  const want = Math.min(pool.length, Math.min(5, 1 + eng.cycle));
+  const want = Math.min(pool.length, Math.min(6, 1 + eng.cycle + Math.floor((Math.max(1, eng.wave) - 1) / 5)));
   const picked: string[] = [];
   const copy = pool.slice();
   for (let i = 0; i < want && copy.length > 0; i++) {
@@ -99,10 +110,11 @@ function pickNextBoss(eng: Engine): EnemyDef | undefined {
 }
 
 export function spawnEnemyAt(eng: Engine, rawDef: EnemyDef, x: number, y: number, hpMult: number): Enemy {
-  const def = scaleDefForWave(rawDef, eng.waveScale, eng.waveNum);
+  const def = scaleEnemyDefForWave(rawDef, eng.wave);
+  const hp = Math.max(1, def.hp * hpMult);
   const sp = getSpriteSet(def.sprite);
   const e: Enemy = {
-    id: eng.nextId++, def, sp, x, y, vx: 0, vy: 0, r: sp.r, hp: def.hp * hpMult, maxHp: def.hp * hpMult, dead: false,
+    id: eng.nextId++, def, sp, x, y, vx: 0, vy: 0, r: sp.r, hp, maxHp: hp, dead: false,
     face: 1, anim: Math.random() * 4, flash: 0, squash: 0, spawnT: 0.4, atk: 0, st: newStatus(),
     dotPow: { burn: 0, poison: 0, bleed: 0 }, dotT: 0, slowMul: 0.5, state: 'move', t: 0, cd: 1 + Math.random() * 1.5,
     dx: 0, dy: 0, phase2: false, phaseStep: 0, contactCD: 0, orbitCD: 0, hpMult, wob: Math.random() * 6, fuse: 0,
@@ -158,90 +170,64 @@ function pickWildId(tier: number): string | null {
 }
 
 export function spawnWaves(eng: Engine, dt: number) {
-  // HARDCORE: all spawning (waves, tier drops, boss) pauses outside 'active'
+  // Regular spawning runs ONLY while the wave is live (paused during countdown & weapon break).
   if (eng.waveState !== 'active') return;
   const w = eng.world, t = eng.cycleTime;
-  const wave = Math.max(1, Math.floor(eng.waveNum) || 1);
-  const hpMult = eng.waveScale.hp;
+  const wave = Math.max(1, eng.wave);
   const maxEnemiesNow = maxEnemiesForWave(wave);
+  const tier = Math.min(E4_TIERS.length - 1, Math.floor((wave - 1) / 2));
+  const idx = Math.max(0, Math.min(w.waves.length - 1, eng.waveLocalIdx));
+  const wv = w.waves[idx];
 
-  const wavesPerCycle = Math.max(1, w.waves.length);
-  const localWave = Math.max(1, w.waves.filter((x) => x.at <= t).length);
-  const currentWave = eng.cycle * wavesPerCycle + localWave;
-  const tier = Math.min(E4_TIERS.length - 1, Math.floor((currentWave - 1) / 2));
-
-  // عند فتح دفعة وحوش جديدة كل ويفين: إشعار سريع + إنزال عدوين منها فوراً
-  const prevTier = announcedTier.get(eng);
-  if (prevTier === undefined) {
-    announcedTier.set(eng, tier);
-  } else if (tier > prevTier) {
-    announcedTier.set(eng, tier);
-    const fresh = E4_TIERS[tier].filter((id) => !!getEnemy(id));
-    if (fresh.length > 0) {
-      eng.toast(`WAVE ${currentWave}!`, 'ظهرت وحوش جديدة!', 'warn');
-      for (let s = 0; s < 2 && eng.enemies.length < maxEnemiesNow; s++) {
-        const fid = fresh[s % fresh.length];
-        const fdef = getEnemy(fid);
-        if (!fdef) continue;
-        const pos = squadSpot(eng, lastSpawnAngle + s * 0.65, 0, 14);
-        spawnEnemyAt(eng, fdef, pos.x, pos.y, hpMult);
+  if (wv) {
+    // New E4 enemy batch every 2 waves: quick notice + immediate drop
+    const prevTier = announcedTier.get(eng);
+    if (prevTier === undefined) {
+      announcedTier.set(eng, tier);
+    } else if (tier > prevTier) {
+      announcedTier.set(eng, tier);
+      const fresh = E4_TIERS[tier].filter((id) => !!getEnemy(id));
+      if (fresh.length > 0) {
+        eng.toast('NEW ENEMIES!', 'ظهرت وحوش جديدة!', 'warn');
+        const drop = 2 + Math.min(2, Math.floor((wave - 1) / 6));
+        for (let s = 0; s < drop && eng.enemies.length < maxEnemiesNow; s++) {
+          const fid = fresh[s % fresh.length];
+          const fdef = getEnemy(fid);
+          if (!fdef) continue;
+          const pos = squadSpot(eng, lastSpawnAngle + s * 0.65, 0, 14);
+          spawnEnemyAt(eng, fdef, pos.x, pos.y, 1);
+        }
       }
     }
-  }
 
-  if (eng.cycle > 0 && eng.invaderIds.length === 0) {
-    eng.invaderIds = pickInvaders(eng);
-  }
+    if (eng.cycle > 0 && eng.invaderIds.length === 0) {
+      eng.invaderIds = pickInvaders(eng);
+    }
 
-  // تشغيل الموجة الحالية فقط داخل الدورة (يمنع تراكم الموجات ويمنع الفراغ بعد ويف 5)
-  let activeIdx = -1;
-  let bestAt = -1;
-  for (let i = 0; i < w.waves.length; i++) {
-    const wv = w.waves[i];
-    if (t >= wv.at && (wv.until === undefined || t < wv.until) && wv.at >= bestAt) {
-      bestAt = wv.at;
-      activeIdx = i;
-    }
-  }
-  if (activeIdx < 0 && w.waves.length > 0) {
-    for (let i = 0; i < w.waves.length; i++) {
-      const wv = w.waves[i];
-      if (t >= wv.at && wv.at >= bestAt) {
-        bestAt = wv.at;
-        activeIdx = i;
-      }
-    }
-    if (activeIdx < 0) activeIdx = 0;
-  }
-
-  if (activeIdx >= 0) {
-    const wv = w.waves[activeIdx];
-    if (eng.spawnTimers[activeIdx] === undefined) {
-      eng.spawnTimers[activeIdx] = activeIdx === 0 ? 1.0 : 1.5;
-    }
-    eng.spawnTimers[activeIdx] -= dt;
-    if (eng.spawnTimers[activeIdx] <= 0 && (wv.mix.length > 0 || eng.invaderIds.length > 0)) {
+    if (eng.spawnTimers[idx] === undefined) eng.spawnTimers[idx] = idx === 0 ? 0.8 : 1.2;
+    eng.spawnTimers[idx] -= dt;
+    if (eng.spawnTimers[idx] <= 0 && (wv.mix.length > 0 || eng.invaderIds.length > 0)) {
       const bossActive = !!(eng.boss && !eng.boss.dead);
-      const crowdSlow = eng.enemies.length >= Math.floor(maxEnemiesNow * 0.65) ? 1.45 : 1;
-      const bossSlow = bossActive ? 2.2 : 1;
-      // HARDCORE: intervals shrink and bursts grow every single wave
-      const wavePace = Math.max(0.45, 1 - (wave - 1) * 0.045);
-      const minIntervalNow = Math.max(0.4, MIN_INTERVAL - (wave - 1) * 0.05);
-      eng.spawnTimers[activeIdx] = Math.max(
-        minIntervalNow,
+      const crowdSlow = eng.enemies.length >= Math.floor(maxEnemiesNow * 0.7) ? 1.35 : 1;
+      const bossSlow = bossActive ? 2.0 : 1;
+      // Every wave: bursts come faster, burst size grows, and the interval floor drops.
+      const wavePace = Math.max(0.5, 1 - 0.035 * (wave - 1));
+      const minInterval = Math.max(MIN_INTERVAL, 1.0 - 0.04 * (wave - 1));
+      eng.spawnTimers[idx] = Math.max(
+        minInterval,
         wv.interval * SPAWN_INTERVAL_MULT * wavePace * crowdSlow * bossSlow,
       );
 
       const baseCount = Math.max(1, Math.round(wv.count * BURST_MULT));
-      const maxBurstNow = bossActive ? 2 : Math.min(11, MAX_BURST + Math.floor((wave - 1) / 2));
-      const n = Math.min(maxBurstNow, baseCount + Math.floor((wave - 1) * 0.6));
+      const maxBurstNow = bossActive ? 3 : Math.min(MAX_BURST_CAP, MAX_BURST + Math.floor((wave - 1) / 2));
+      const n = Math.min(maxBurstNow, baseCount + Math.floor((wave - 1) * 0.55));
       const total = wv.mix.reduce((a, m) => a + m.w, 0);
-      const wildChance = Math.min(0.68, 0.45 + tier * 0.05);
+      const wildChance = Math.min(0.72, 0.45 + tier * 0.05 + Math.min(0.08, (wave - 1) * 0.005));
       const invaderChance = eng.cycle > 0 && eng.invaderIds.length > 0
         ? Math.min(0.45, 0.22 + (eng.cycle - 1) * 0.08)
         : 0;
 
-      // تدوير اتجاه كل دفعة بشكل منظم لتنزل كمجموعة صغيرة واضحة من طرف الشاشة
+      // Rotate each squad's entry angle for a clear small pack from one screen edge
       lastSpawnAngle = (lastSpawnAngle + 1.9 + Math.random() * 1.4) % (Math.PI * 2);
 
       for (let k = 0; k < n && eng.enemies.length < maxEnemiesNow; k++) {
@@ -262,9 +248,11 @@ export function spawnWaves(eng: Engine, dt: number) {
         if (!def) continue;
         const spread = (k - (n - 1) / 2) * 0.16;
         const pos = squadSpot(eng, lastSpawnAngle, spread, (k % 2) * 18);
-        spawnEnemyAt(eng, def, pos.x, pos.y, hpMult);
+        spawnEnemyAt(eng, def, pos.x, pos.y, 1);
       }
     }
+  } else if (eng.cycle > 0 && eng.invaderIds.length === 0) {
+    eng.invaderIds = pickInvaders(eng);
   }
 
   if (!eng.bossSpawned && t >= w.boss.at) {
@@ -275,7 +263,7 @@ export function spawnWaves(eng: Engine, dt: number) {
       const p = eng.p, a = Math.random() * Math.PI * 2;
       const x = Math.max(60, Math.min(eng.size - 60, p.x + Math.cos(a) * 230));
       const y = Math.max(60, Math.min(eng.size - 60, p.y + Math.sin(a) * 200));
-      const bossHpMult = eng.waveScale.hp * 1.55;
+      const bossHpMult = 1 + eng.cycle * 0.25; // extra boss tier on top of wave scaling
       const b = spawnEnemyAt(eng, def, x, y, bossHpMult);
       b.spawnT = 1.4; b.cd = 2.2; eng.boss = b;
       const tag = eng.cycle > 0 ? `WARNING! • LV.${eng.cycle + 1}` : 'WARNING!';
@@ -299,14 +287,15 @@ function bossAI(eng: Engine, e: Enemy, dt: number, ux: number, uy: number, spd: 
     sfx.play('boss'); eng.shake(10); eng.buzz(150);
     eng.ring(e.x, e.y, '#ff4a5a', 110, 0.6);
     eng.spark(e.x, e.y, '#ff4a5a', 24, 200, 0.7, 2, true);
-    const maxEnemiesNow = maxEnemiesForWave(eng.waveNum) + 4;
+    const maxEnemiesNow = maxEnemiesForWave(eng.wave);
     const mix = eng.world.waves[eng.world.waves.length - 1]?.mix ?? [];
-    for (let i = 0; i < 4 && mix.length && eng.enemies.length < maxEnemiesNow + 4; i++) {
-      const a = (i / 4) * 6.283 + 0.5;
+    const summons = 4 + Math.min(4, Math.floor((eng.wave - 1) / 4));
+    for (let i = 0; i < summons && mix.length && eng.enemies.length < maxEnemiesNow + 4; i++) {
+      const a = (i / summons) * 6.283 + 0.5;
       const summonId = eng.cycle > 0 && eng.invaderIds.length > 0 && i % 2 === 1
         ? eng.invaderIds[Math.floor(Math.random() * eng.invaderIds.length)]
         : mix[Math.floor(Math.random() * mix.length)].id;
-      eng.spawnEnemy(summonId, e.x + Math.cos(a) * 50, e.y + Math.sin(a) * 50, eng.waveScale.hp);
+      eng.spawnEnemy(summonId, e.x + Math.cos(a) * 50, e.y + Math.sin(a) * 50, Math.max(1, e.hpMult));
     }
   }
   const col = px(def.sprite.accent);
@@ -386,7 +375,7 @@ function ai(eng: Engine, e: Enemy, dt: number, sm: number) {
         if (e.t <= 0) {
           const ps = def.projSpeed ?? 120;
           eng.ebullets.push({ x: e.x, y: e.y - 2, vx: ux * ps, vy: uy * ps, r: 3, dmg: def.damage, life: 3.5, color: px(def.sprite.accent), kind: 'spit' });
-          e.state = 'move'; e.cd = def.fireRate ?? 2.2; e.atk = 0.25;
+          e.state = 'move'; e.cd = (def.fireRate ?? 2.2) * rangedFireDelayScale(eng.wave); e.atk = 0.25;
           eng.spark(e.x + ux * 8, e.y + uy * 8, '#a6ff3a', 3, 40, 0.2, 1, true);
         }
       }
@@ -474,7 +463,7 @@ export function updateEnemies(eng: Engine, edt: number, dt: number) {
       const rr = e.r + p.r - 2, dx = p.x - e.x, dy = p.y - e.y;
       if (dx * dx + dy * dy < rr * rr) {
         const mult = e.state === 'dash' ? 1.6 : 1;
-        if (eng.hurtPlayer(e.def.damage * mult, e.x, e.y)) { e.contactCD = eng.waveScale.contactCD; e.atk = 0.2; e.vx -= dx * 0.8; e.vy -= dy * 0.8; }
+        if (eng.hurtPlayer(e.def.damage * mult, e.x, e.y)) { e.contactCD = contactCooldownForWave(eng.wave); e.atk = 0.2; e.vx -= dx * 0.8; e.vy -= dy * 0.8; }
       }
     }
     // recycle far-away stragglers
