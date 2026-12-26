@@ -169,6 +169,7 @@ export function renderFrame(eng: Engine) {
   drawZones(eng, ctx, camX, camY);
   drawTelegraphs(eng, ctx, camX, camY);
   if (j.drop) drawSupplyDrop(eng, ctx, j.drop, camX, camY);
+  if (eng.armoryCrate) drawArmoryCrate(eng, ctx, eng.armoryCrate, camX, camY);
 
   // flat pickups
   for (const g of eng.gems) {
@@ -281,8 +282,10 @@ export function renderFrame(eng: Engine) {
   for (const g of glows) { ctx.globalAlpha = 0.85; ctx.drawImage(getGlow(g.col, 26), g.x - 26, g.y - 26); }
   if (eng.phase !== 'dying') {
     const feverOn = j.feverT > 0;
-    ctx.globalAlpha = feverOn ? 0.82 : 0.55;
-    const gc = getGlow(feverOn ? 0xffd24a : eng.hero.sprite.accent, feverOn ? 44 : 34);
+    const ocOn = eng.overclockLevel > 0;
+    ctx.globalAlpha = feverOn ? 0.82 : ocOn ? 0.8 : 0.55;
+    const ocCol = Math.floor(anim * 6) % 2 ? 0xffb020 : 0xff3a5a;
+    const gc = getGlow(feverOn ? 0xffd24a : ocOn ? ocCol : eng.hero.sprite.accent, feverOn ? 44 : ocOn ? 46 : 34);
     ctx.drawImage(gc, Math.round(p.x - camX) - Math.round(gc.width / 2), Math.round(p.y - camY) - Math.round(gc.height / 2));
   }
   ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
@@ -356,6 +359,7 @@ export function renderFrame(eng: Engine) {
     if (j.drop) drawEdgeArrow(ctx, j.drop.x, j.drop.y, camX, camY, '#2ff0c0', 'DROP', anim);
     drawRunOverlay(eng, ctx);
   }
+  drawWaveOverlays(eng, ctx, camX, camY);
 }
 
 // ── layers ───────────────────────────────────────────────────────────────────
@@ -519,6 +523,118 @@ function drawRunOverlay(eng: Engine, ctx: CanvasRenderingContext2D) {
   }
 }
 
+// ── Armory Weapon Crate: gold/cyan drop beacon + crate ──────────────────────
+function drawArmoryCrate(eng: Engine, ctx: CanvasRenderingContext2D, cr: { x: number; y: number }, camX: number, camY: number) {
+  const sx = Math.round(cr.x - camX), sy = Math.round(cr.y - camY);
+  if (sx < -60 || sx > LW + 60 || sy < -80 || sy > LH + 60) return;
+  const anim = eng.anim;
+  const pulse = 0.5 + Math.sin(anim * 6) * 0.5;
+  // vertical light pillar (gold base → cyan top)
+  const grad = ctx.createLinearGradient(0, sy - 130, 0, sy);
+  grad.addColorStop(0, 'rgba(47,240,192,0)');
+  grad.addColorStop(0.55, `rgba(47,240,192,${0.12 + pulse * 0.1})`);
+  grad.addColorStop(1, `rgba(255,176,32,${0.3 + pulse * 0.22})`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(sx - 5, sy - 130, 10, 130);
+  ctx.fillStyle = '#2ff0c0';
+  ctx.globalAlpha = 0.5 + pulse * 0.4;
+  ctx.fillRect(sx - 1, sy - 130, 2, 130);
+  ctx.globalAlpha = 1;
+  // additive glow + pulsing ground ring
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = 0.75;
+  ctx.drawImage(getGlow(0xffb020, 26), sx - 26, sy - 26);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#ffb020';
+  ctx.globalAlpha = 0.85;
+  pixRing(ctx, sx, Math.round(sy), 16 + Math.round(pulse * 3));
+  ctx.globalAlpha = 0.5;
+  pixRing(ctx, sx, Math.round(sy), 21 + Math.round(pulse * 4));
+  ctx.globalAlpha = 1;
+  // crate body + blinking highlight band + bilingual label
+  shadow(ctx, sx, sy + 6, 20);
+  ctx.drawImage(getPickupSprite('crate'), sx - 10, sy - 14);
+  ctx.fillStyle = Math.floor(anim * 4) % 2 ? '#ffb020' : '#2ff0c0';
+  ctx.fillRect(sx - 10, sy - 15, 20, 2);
+  drawHudText(ctx, 'الأسلحة', sx, sy - 34, '#2ff0c0', 8, 'center');
+  drawHudText(ctx, 'ARMORY', sx, sy - 25, '#ffb020', 7, 'center');
+}
+
+// ── HARDCORE wave overlays: countdown banner, weapon-break timer, OC unlock ──
+function drawWaveOverlays(eng: Engine, ctx: CanvasRenderingContext2D, camX: number, camY: number) {
+  if (eng.phase === 'ended' || eng.phase === 'won') return;
+  const anim = eng.anim;
+
+  // Overclock unlock — dramatic full-width banner at Wave 8
+  if (eng.ocBannerT > 0) {
+    const a = Math.min(1, eng.ocBannerT / 0.8);
+    ctx.save();
+    ctx.globalAlpha = a;
+    const pulse = 1 + Math.sin(anim * 14) * 0.05;
+    ctx.fillStyle = 'rgba(24,4,10,0.78)';
+    ctx.fillRect(0, LH / 2 - 48, LW, 96);
+    ctx.fillStyle = '#ffb020';
+    ctx.fillRect(0, LH / 2 - 48, LW, 2); ctx.fillRect(0, LH / 2 + 46, LW, 2);
+    ctx.fillStyle = '#ff3a5a';
+    ctx.fillRect(0, LH / 2 - 44, LW, 1); ctx.fillRect(0, LH / 2 + 43, LW, 1);
+    drawHudText(ctx, 'WAVE 8: OVERCLOCK UNLOCKED!', LW / 2, LH / 2 - 20, '#ffb020', Math.round(16 * pulse), 'center');
+    drawHudText(ctx, 'تم فتح التطوير الجبار!', LW / 2, LH / 2, '#ff5a6a', 13, 'center');
+    drawHudText(ctx, 'OVER-CLOCK CARDS JOIN THE UPGRADE POOL', LW / 2, LH / 2 + 20, '#ffffff', 8, 'center');
+    ctx.restore();
+  }
+
+  // 5-second wave countdown — bold centered banner with ticking numbers
+  if (eng.waveState === 'countdown') {
+    const n = Math.max(1, Math.ceil(eng.countdownT));
+    const frac = eng.countdownT - Math.floor(eng.countdownT);
+    const pop = 1 + Math.max(0, frac - 0.72) * 1.8; // snap-pop on each tick
+    ctx.fillStyle = 'rgba(5,8,12,0.55)';
+    ctx.fillRect(0, LH / 2 - 60, LW, 120);
+    ctx.fillStyle = '#ff4a5a';
+    ctx.fillRect(0, LH / 2 - 60, LW, 2); ctx.fillRect(0, LH / 2 + 58, LW, 2);
+    drawHudText(ctx, `WAVE ${eng.waveNum}`, LW / 2, LH / 2 - 40, '#ffffff', 15, 'center');
+    drawHudText(ctx, `الموجة ${eng.waveNum}`, LW / 2, LH / 2 - 21, '#ffb020', 12, 'center');
+    drawHudText(ctx, String(n), LW / 2, LH / 2 + 11, '#ff4a5a', Math.round(30 * pop), 'center');
+    const bw = 150;
+    ctx.fillStyle = '#05090c';
+    ctx.fillRect(Math.round(LW / 2 - bw / 2), LH / 2 + 38, bw, 5);
+    ctx.fillStyle = '#ff4a5a';
+    ctx.fillRect(Math.round(LW / 2 - bw / 2) + 1, LH / 2 + 39, Math.max(1, Math.round((bw - 2) * Math.min(1, Math.max(0, eng.countdownT / 5)))), 3);
+  } else if (eng.fightT > 0) {
+    const a = Math.min(1, eng.fightT / 0.4);
+    ctx.save();
+    ctx.globalAlpha = a;
+    const s = 26 + (0.7 - eng.fightT) * 22;
+    drawHudText(ctx, 'FIGHT!', LW / 2, LH / 2 - 8, '#ff4a5a', Math.round(s), 'center');
+    drawHudText(ctx, 'قتال!', LW / 2, LH / 2 + 20, '#ffffff', 12, 'center');
+    ctx.restore();
+  }
+
+  // Weapon-drop intermission — top-center timer pill
+  if (eng.waveState === 'weapon_break') {
+    const left = Math.max(0, eng.breakT);
+    const urgent = left <= 3 && Math.floor(anim * 8) % 2 === 0;
+    const bw = 200, bx = Math.round(LW / 2 - bw / 2), by = 24;
+    ctx.fillStyle = 'rgba(5,9,12,0.88)';
+    ctx.fillRect(bx, by, bw, 31);
+    ctx.strokeStyle = urgent ? '#ff4a5a' : '#ffb020';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, 30);
+    drawHudText(ctx, `WEAPON DROP — ${Math.ceil(left)}s`, LW / 2 - 38, by + 10, urgent ? '#ff4a5a' : '#ffb020', 10, 'center');
+    drawHudText(ctx, 'استراحة الأسلحة', LW / 2 + 60, by + 10, '#2ff0c0', 9, 'center');
+    ctx.fillStyle = '#05090c';
+    ctx.fillRect(bx + 8, by + 22, bw - 16, 4);
+    ctx.fillStyle = urgent ? '#ff4a5a' : '#ffb020';
+    ctx.fillRect(bx + 9, by + 23, Math.max(1, Math.round((bw - 18) * Math.min(1, left / 10))), 2);
+  }
+
+  // Off-screen direction arrow for the Armory crate
+  if (eng.armoryCrate && eng.waveState === 'weapon_break') {
+    drawEdgeArrow(ctx, eng.armoryCrate.x, eng.armoryCrate.y, camX, camY, '#ffb020', 'ARMORY', anim);
+  }
+}
+
 function drawZones(eng: Engine, ctx: CanvasRenderingContext2D, camX: number, camY: number) {
   for (const z of eng.zones) {
     if (z.t < 0) continue;
@@ -610,10 +726,14 @@ function drawPlayer(eng: Engine, ctx: CanvasRenderingContext2D, camX: number, ca
   const p = eng.p, sp = eng.heroSp, anim = eng.anim, hero = eng.hero;
   const sx = p.x - camX, sy = p.y - camY;
   const fy = Math.round(sy + sp.fo);
-  if (hero.sprite.aura !== undefined || getJuice(eng).feverT > 0) {
-    ctx.fillStyle = getJuice(eng).feverT > 0 ? '#ffd24a' : css(hero.sprite.aura!);
+  if (hero.sprite.aura !== undefined || getJuice(eng).feverT > 0 || eng.overclockLevel > 0) {
+    const ocLv = eng.overclockLevel;
+    ctx.fillStyle = getJuice(eng).feverT > 0 ? '#ffd24a'
+      : ocLv > 0 ? (Math.floor(anim * 6) % 2 ? '#ffb020' : '#ff3a5a')
+      : css(hero.sprite.aura!);
     ctx.globalAlpha = 0.4 + Math.sin(anim * 5) * 0.14;
-    const rx = 14 + Math.round(Math.sin(anim * 4)), ry = Math.round(rx * 0.42);
+    const ocRx = ocLv > 0 ? Math.min(6, ocLv) : 0;
+    const rx = 14 + ocRx + Math.round(Math.sin(anim * 4)), ry = Math.round(rx * 0.42);
     for (let i = 0; i < 48; i++) { const a = (i / 48) * 6.283; ctx.fillRect(Math.round(sx + Math.cos(a) * rx), Math.round(fy + Math.sin(a) * ry), 1, 1); }
     ctx.globalAlpha = 1;
   }
@@ -656,9 +776,10 @@ function drawPlayer(eng: Engine, ctx: CanvasRenderingContext2D, camX: number, ca
   }
   if (w.flash > 0.02) {
     const m = eng.muzzle(), mx = Math.round(m.x - camX), my = Math.round(m.y - camY);
-    const fl = Math.round(2 + w.flash * 40);
+    const ocOn = eng.overclockLevel > 0;
+    const fl = Math.round((2 + w.flash * 40) * (ocOn ? 1.8 : 1));
     ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = css(eng.weapon.def.look.accent);
+    ctx.fillStyle = ocOn ? '#ffb020' : css(eng.weapon.def.look.accent);
     ctx.fillRect(mx - fl, my, fl * 2 + 1, 1); ctx.fillRect(mx, my - fl, 1, fl * 2 + 1);
     ctx.fillStyle = '#ffffff'; ctx.fillRect(mx - 1, my - 1, 3, 3);
     ctx.globalCompositeOperation = 'source-over';
@@ -735,7 +856,8 @@ function drawBullets(eng: Engine, ctx: CanvasRenderingContext2D, c: Cache, camX:
       ctx.globalAlpha = Math.min(1, f * 1.5) * 0.55; pixDisc(ctx, sx, sy, r);
       ctx.fillStyle = '#ffffff'; ctx.globalAlpha = Math.min(1, f * 1.5) * 0.5; pixDisc(ctx, sx, sy, Math.max(1, Math.round(r * 0.45)));
     } else if (!many && b.kind !== 'grenade' && b.kind !== 'boomerang') {
-      ctx.globalAlpha = 0.85; ctx.drawImage(getGlow(b.color, 8), sx - 8, sy - 8);
+      const gs = b.aoe > 0 ? 15 : 8; // overclock super-rounds burn bigger
+      ctx.globalAlpha = 0.85; ctx.drawImage(getGlow(b.color, gs), sx - gs, sy - gs);
     }
   }
   ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
@@ -767,6 +889,7 @@ function drawBullets(eng: Engine, ctx: CanvasRenderingContext2D, c: Cache, camX:
       ctx.globalAlpha = 1; ctx.fillStyle = col;
       ctx.fillRect(sx - (s >> 1) - 1, sy - (s >> 1) - 1, s + 2, s + 2);
       ctx.fillStyle = '#ffffff'; ctx.fillRect(sx - (s >> 1), sy - (s >> 1), s, s);
+      if (b.aoe > 0) { ctx.fillStyle = '#ffb020'; ctx.fillRect(sx - 1, sy - 1, 3, 3); } // golden super-round core
       ctx.fillStyle = col; ctx.fillRect(sx - (s >> 1) + 1, sy - (s >> 1) + 1, Math.max(1, s - 2), Math.max(1, s - 2));
     }
   }
@@ -792,9 +915,7 @@ function drawBeams(eng: Engine, ctx: CanvasRenderingContext2D, camX: number, cam
       if (b.kind === 'laser') {
         ctx.globalAlpha = 0.35 * f; pixLine(ctx, x0, y0, x1, y1, Math.max(2, Math.round(b.w * 1.8 * f)));
         ctx.globalAlpha = 0.9 * f; pixLine(ctx, x0, y0, x1, y1, Math.max(1, Math.round(b.w * 0.6 * f)));
-        ctx.fillStyle = '#ffffff'; ctx.globalAlpha = f; pixLine(ctx, x0, y0, x1, y1, 1); ctx.fillStyle = css(b.color);
-      } else {
-        ctx.globalAlpha = 0.4 * f; pixLine(ctx, x0, y0, x1, y1, 3);
+        ctx.fillStyle = '#ffffff'; ctx.globalAlpha = f; .4 * f; pixLine(ctx, x0, y0, x1, y1, 3);
         ctx.globalAlpha = f; ctx.fillStyle = '#ffffff'; pixLine(ctx, x0, y0, x1, y1, 1); ctx.fillStyle = css(b.color);
       }
     }
