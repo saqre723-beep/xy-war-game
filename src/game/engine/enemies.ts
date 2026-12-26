@@ -1,6 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// Enemy spawning + the 8 AI archetypes (chaser, sprinter, tank, ranged_spitter,
-// charger, splitter, bomber, boss). Pure data-driven via EnemyDef.
+// Enemy spawning + progressive wave unlocking (e4_ tiers every 2 waves) +
+// the 8 AI archetypes (chaser, sprinter, tank, ranged_spitter, charger,
+// splitter, bomber, boss). Pure data-driven via EnemyDef.
 // ─────────────────────────────────────────────────────────────────────────────
 import type { EnemyDef } from '../types';
 import { getEnemy, listEnemies } from '../data/autoLoader';
@@ -22,7 +23,18 @@ const CYCLE_BOSS_HP_STEP = 0.45;        // زيادة دم البوس كل 5 و�
 const CYCLE_DMG_STEP = 0.12;            // زيادة ضرر الوحوش كل 5 ويفات (+12%)
 const CYCLE_SPD_STEP = 0.05;            // زيادة سرعة الوحوش كل 5 ويفات (+5%)
 
+// دفعات الوحوش الجديدة — كل ويفين تنفتح دفعة جديدة تلقائياً
+const E4_TIERS: string[][] = [
+  ['e4_forest_wolf', 'e4_desert_cobra', 'e4_armor_beetle', 'e4_stone_turtle', 'e4_blood_bat'],           // ويف 1–2
+  ['e4_swamp_croc', 'e4_savanna_lion', 'e4_venom_scorpion', 'e4_shadow_spider', 'e4_toxic_frog'],         // ويف 3–4
+  ['e4_bone_warrior', 'e4_skull_archer', 'e4_frost_croc', 'e4_thunder_scorpion', 'e4_night_panther'],     // ويف 5–6
+  ['e4_mimic_chest', 'e4_magma_turtle', 'e4_shadow_viper', 'e4_storm_eagle', 'e4_widow_spider'],          // ويف 7–8
+  ['e4_fire_drake', 'e4_ice_drake', 'e4_phoenix', 'e4_royal_lion', 'e4_death_knight'],                    // ويف 9–10
+  ['e4_black_dragon', 'e4_doom_croc', 'e4_hell_lion'],                                                    // ويف 11+
+];
+
 let lastSpawnAngle = 0;
+const announcedTier = new WeakMap<Engine, number>();
 
 function scaleDefForCycle(def: EnemyDef, cycle: number): EnemyDef {
   if (cycle <= 0) return def;
@@ -112,10 +124,47 @@ function squadSpot(eng: Engine, baseAngle: number, offsetAng = 0, extra = 0) {
   };
 }
 
+function pickWildId(tier: number): string | null {
+  const newest = E4_TIERS[tier].filter((id) => !!getEnemy(id));
+  const earlier: string[] = [];
+  for (let i = 0; i < tier; i++) {
+    for (const id of E4_TIERS[i]) if (getEnemy(id)) earlier.push(id);
+  }
+  if (newest.length === 0 && earlier.length === 0) return null;
+  if (newest.length > 0 && (earlier.length === 0 || Math.random() < 0.58)) {
+    return newest[Math.floor(Math.random() * newest.length)];
+  }
+  return earlier[Math.floor(Math.random() * earlier.length)];
+}
+
 export function spawnWaves(eng: Engine, dt: number) {
   const w = eng.world, t = eng.cycleTime;
   const hpMult = 1 + eng.cycle * CYCLE_HP_STEP + (t / 150) * 0.4;
   const maxEnemiesNow = Math.min(65, MAX_ENEMIES + eng.cycle * 5);
+
+  const wavesPerCycle = Math.max(1, w.waves.length);
+  const localWave = Math.max(1, w.waves.filter((x) => x.at <= t).length);
+  const currentWave = eng.cycle * wavesPerCycle + localWave;
+  const tier = Math.min(E4_TIERS.length - 1, Math.floor((currentWave - 1) / 2));
+
+  // عند فتح دفعة وحوش جديدة كل ويفين: إشعار سريع + إنزال عدوين منها فوراً
+  const prevTier = announcedTier.get(eng);
+  if (prevTier === undefined) {
+    announcedTier.set(eng, tier);
+  } else if (tier > prevTier) {
+    announcedTier.set(eng, tier);
+    const fresh = E4_TIERS[tier].filter((id) => !!getEnemy(id));
+    if (fresh.length > 0) {
+      eng.toast(`WAVE ${currentWave}!`, 'ظهرت وحوش جديدة!', 'warn');
+      for (let s = 0; s < 2 && eng.enemies.length < maxEnemiesNow; s++) {
+        const fid = fresh[s % fresh.length];
+        const fdef = getEnemy(fid);
+        if (!fdef) continue;
+        const pos = squadSpot(eng, lastSpawnAngle + s * 0.65, 0, 14);
+        spawnEnemyAt(eng, fdef, pos.x, pos.y, hpMult);
+      }
+    }
+  }
 
   if (eng.cycle > 0 && eng.invaderIds.length === 0) {
     eng.invaderIds = pickInvaders(eng);
@@ -162,8 +211,9 @@ export function spawnWaves(eng: Engine, dt: number) {
       const maxBurstNow = bossActive ? 2 : Math.min(7, MAX_BURST + Math.floor(eng.cycle / 2));
       const n = Math.min(maxBurstNow, baseCount + Math.floor(eng.cycle * 0.6));
       const total = wv.mix.reduce((a, m) => a + m.w, 0);
+      const wildChance = Math.min(0.68, 0.45 + tier * 0.05);
       const invaderChance = eng.cycle > 0 && eng.invaderIds.length > 0
-        ? Math.min(0.55, 0.25 + (eng.cycle - 1) * 0.1)
+        ? Math.min(0.45, 0.22 + (eng.cycle - 1) * 0.08)
         : 0;
 
       // تدوير اتجاه كل دفعة بشكل منظم لتنزل كمجموعة صغيرة واضحة من طرف الشاشة
@@ -171,14 +221,19 @@ export function spawnWaves(eng: Engine, dt: number) {
 
       for (let k = 0; k < n && eng.enemies.length < maxEnemiesNow; k++) {
         let id = '';
-        if (invaderChance > 0 && (wv.mix.length === 0 || Math.random() < invaderChance)) {
+        const roll = Math.random();
+        if (roll < wildChance) {
+          id = pickWildId(tier) ?? '';
+        }
+        if (!id && invaderChance > 0 && Math.random() < invaderChance) {
           id = eng.invaderIds[Math.floor(Math.random() * eng.invaderIds.length)];
-        } else {
+        }
+        if (!id && wv.mix.length > 0) {
           let r = Math.random() * total;
           id = wv.mix[0].id;
           for (const m of wv.mix) { r -= m.w; if (r <= 0) { id = m.id; break; } }
         }
-        const def = getEnemy(id);
+        const def = id ? getEnemy(id) : undefined;
         if (!def) continue;
         const spread = (k - (n - 1) / 2) * 0.16;
         const pos = squadSpot(eng, lastSpawnAngle, spread, (k % 2) * 18);
