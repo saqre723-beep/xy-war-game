@@ -38,7 +38,8 @@ export type WeatherType =
   | 'none' | 'rain' | 'snow' | 'embers' | 'sand' | 'spores' | 'neon_sparks' | 'void_dust';
 
 export type SpriteShape =
-  | 'humanoid' | 'blob' | 'bug' | 'brute' | 'robot' | 'ghost' | 'eyeball' | 'beast' | 'bomb' | 'golem';
+  | 'humanoid' | 'blob' | 'bug' | 'brute' | 'robot' | 'ghost' | 'eyeball' | 'beast' | 'bomb' | 'golem'
+  | 'dragon' | 'croc' | 'lion' | 'snake' | 'scorpion' | 'spider' | 'bat' | 'turtle' | 'skeleton' | 'bird' | 'mimic';
 export type HatStyle = 'none' | 'cap' | 'hood' | 'helmet' | 'wizard' | 'crown' | 'horns' | 'headband' | 'visor';
 export type WeaponStyle = 'hands' | 'gauntlet' | 'arcane' | 'tech';
 export type GroundStyle = 'plates' | 'grass' | 'sand' | 'snow' | 'cobble' | 'void';
