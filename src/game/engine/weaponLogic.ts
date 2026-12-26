@@ -20,6 +20,87 @@ const KINDS_ENDLESS: UpgKind[] = ['dmg', 'rate', 'multi', 'crit'];
 const KINDS_RELOAD: UpgKind[] = ['dmg', 'rate', 'multi', 'reload', 'crit'];
 export const availableKinds = (def: WeaponDef): UpgKind[] => (def.ammoMode === 'endless' ? KINDS_ENDLESS : KINDS_RELOAD);
 
+// ── Weapon Overclock (Wave 8+) ───────────────────────────────────────────────
+export const OVERCLOCK_UNLOCK_WAVE = 8;
+export type OverclockKind = 'dmg' | 'multi' | 'rate' | 'super';
+export interface OverclockState { unlocked: boolean; dmg: number; multi: number; rate: number; super: number }
+export const emptyOverclock = (): OverclockState => ({ unlocked: false, dmg: 0, multi: 0, rate: 0, super: 0 });
+export const OVERCLOCK_KINDS: OverclockKind[] = ['dmg', 'multi', 'rate', 'super'];
+export const OVERCLOCK_DMG_STEP = 0.45;   // +45% damage per stack
+export const OVERCLOCK_MULTI_STEP = 2;    // +2 projectiles / pellets / pierce / chains / count / burst
+export const OVERCLOCK_RATE_STEP = 0.30;  // +30% fire rate per stack
+export const overclockTier = (oc: OverclockState): number => oc.dmg + oc.multi + oc.rate + oc.super;
+
+const OC_KIND_FOR_UPG: Record<OverclockKind, UpgKind> = { dmg: 'dmg', multi: 'multi', rate: 'rate', super: 'crit' };
+const OC_LABEL: Record<OverclockKind, string> = { dmg: 'DAMAGE', multi: 'MULTI', rate: 'RATE', super: 'SUPER' };
+const OC_LABEL_AR: Record<OverclockKind, string> = { dmg: 'ضرر', multi: 'تعدد', rate: 'سرعة', super: 'طلقات فائقة' };
+
+const OC_CARD_MAP = new WeakMap<LevelCard, OverclockKind>();
+function getOverclockFromCard(card: LevelCard): OverclockKind | null {
+  if (card.type !== 'upgrade') return null;
+  const hit = OC_CARD_MAP.get(card);
+  if (hit) return hit;
+  if (!card.line.startsWith('OVERCLOCK')) return null;
+  if (card.line.includes('DAMAGE')) return 'dmg';
+  if (card.line.includes('MULTI')) return 'multi';
+  if (card.line.includes('RATE')) return 'rate';
+  if (card.line.includes('SUPER')) return 'super';
+  return null;
+}
+
+export function overclockCard(eng: Engine): LevelCard {
+  const w = eng.weapon, def = w.def, oc = eng.overclock;
+  const kind = OVERCLOCK_KINDS[overclockTier(oc) % OVERCLOCK_KINDS.length];
+  const cur = oc[kind];
+  const from = overclockTier(oc), to = from + 1;
+  let title = '', before = '', after = '', icon = '⚡';
+  if (kind === 'dmg') {
+    title = `+${Math.round(OVERCLOCK_DMG_STEP * 100)}% OVERCLOCK DAMAGE`; icon = '✸';
+    before = `+${Math.round(cur * OVERCLOCK_DMG_STEP * 100)}%`;
+    after = `+${Math.round((cur + 1) * OVERCLOCK_DMG_STEP * 100)}%`;
+  } else if (kind === 'multi') {
+    const m = MULTI[def.archetype];
+    const f = m.fmt ?? ((n: number) => String(n));
+    const a = computeStats(def, w.upg, { ...ONE, oc });
+    const b = computeStats(def, w.upg, { ...ONE, oc: { ...oc, multi: cur + 1 } });
+    title = `+${OVERCLOCK_MULTI_STEP} ${m.line}`; icon = '✚';
+    before = f(m.get(a)); after = f(m.get(b));
+  } else if (kind === 'rate') {
+    title = `+${Math.round(OVERCLOCK_RATE_STEP * 100)}% FIRE RATE`; icon = '»';
+    before = `+${Math.round(cur * OVERCLOCK_RATE_STEP * 100)}%`;
+    after = `+${Math.round((cur + 1) * OVERCLOCK_RATE_STEP * 100)}%`;
+  } else {
+    title = 'SUPER-ROUND OVERCLOCK'; icon = '✹';
+    before = cur > 0 ? `SUPER x${cur}` : 'STANDARD ROUNDS';
+    after = `SUPER x${cur + 1}`;
+  }
+  const card: LevelCard = {
+    type: 'upgrade', kind: OC_KIND_FOR_UPG[kind], title, line: `OVERCLOCK • ${OC_LABEL[kind]}`,
+    before, after, from, to, icon,
+  };
+  OC_CARD_MAP.set(card, kind);
+  return card;
+}
+
+function applyOverclock(eng: Engine, kind: OverclockKind) {
+  const oc = eng.overclock;
+  if (!oc.unlocked) return;
+  oc[kind]++;
+  const w = eng.weapon;
+  eng.refreshStats();
+  const tier = overclockTier(oc);
+  const p = eng.p;
+  eng.ring(p.x, p.y, '#ffd24a', 64, 0.5);
+  eng.ring(p.x, p.y, '#ff3b4a', 42, 0.36);
+  eng.spark(p.x, p.y - 6, '#ffd24a', 24, 165, 0.6, 2, true);
+  eng.spark(p.x, p.y - 6, '#ff3b4a', 14, 130, 0.45, 1, true);
+  eng.shake(5);
+  eng.addFloater(p.x, p.y - 22, `OC x${tier}`, '#ffd24a', true);
+  eng.toast(`⚡ OVERCLOCK ${OC_LABEL[kind]}!`, `التطوير الجبار • ${OC_LABEL_AR[kind]} • ${w.def.name}`, 'swap');
+  sfx.play('levelup'); sfx.play('crit');
+  eng.buzz(45);
+}
+
 const RELIC_CARD_MAP = new WeakMap<LevelCard, RelicId>();
 const RELIC_KIND: Record<RelicId, UpgKind> = {
   boom: 'dmg', ricochet: 'multi', chain: 'crit', leech: 'reload', saw: 'rate', nova: 'multi',
@@ -28,38 +109,11 @@ const RELIC_LINE_MAP: Record<string, RelicId> = Object.fromEntries(
   RELIC_IDS.map((id) => [RELIC_META[id].line, id]),
 ) as Record<string, RelicId>;
 
-// ── Overclock cards (التطوير الجبار) — tagged like Relic cards ───────────────
-const OC_CARD_MAP = new WeakMap<LevelCard, number>();
-
 function getRelicFromCard(card: LevelCard): RelicId | null {
   if (card.type !== 'upgrade') return null;
-  if (OC_CARD_MAP.has(card)) return null; // never misread an Overclock card as a Relic
   const hit = RELIC_CARD_MAP.get(card);
   if (hit) return hit;
   return RELIC_LINE_MAP[card.line] ?? null;
-}
-
-function overclockCard(eng: Engine): LevelCard {
-  const w = eng.weapon;
-  const cur = Math.max(0, Math.floor(eng.overclockLevel) || 0);
-  const a = computeStats(w.def, w.upg, ONE, cur);
-  const b = computeStats(w.def, w.upg, ONE, cur + 1);
-  const ch = MULTI[w.def.archetype];
-  const stats = (s: WStats) =>
-    `DMG ${Math.round(s.damage)} • ${s.rate.toFixed(1)}/s • ${ch.line} ${ch.fmt ? ch.fmt(ch.get(s)) : ch.get(s)}`;
-  const card: LevelCard = {
-    type: 'upgrade',
-    kind: 'dmg', // dummy kind — applyCard intercepts via OC_CARD_MAP before generic upgrades
-    title: '⚡ OVERCLOCK +1',
-    line: 'OVERCLOCK • التطوير الجبار',
-    before: stats(a),
-    after: stats(b),
-    from: cur,
-    to: cur + 1,
-    icon: '⚡',
-  };
-  OC_CARD_MAP.set(card, 1);
-  return card;
 }
 
 function relicCard(eng: Engine, id: RelicId): LevelCard {
@@ -80,14 +134,14 @@ function relicCard(eng: Engine, id: RelicId): LevelCard {
   return card;
 }
 
-export function computeStats(def: WeaponDef, upg: Upg, m: { dmg: number; rate: number; crit: number }, oc = 0): WStats {
+export interface StatMods { dmg: number; rate: number; crit: number; oc?: OverclockState }
+
+export function computeStats(def: WeaponDef, upg: Upg, m: StatMods): WStats {
   const totalUpg = upg.dmg + upg.rate + upg.multi + upg.reload + upg.crit;
   const evo = totalUpg >= 4 ? 1 : 0; // Lv.5+ Evolution bonus!
-  const mu = upg.multi + evo;
-  // ── Overclock (التطوير الجبار): stackable god-tier bonus beyond Lv.5 ──
-  const ocLv = Math.max(0, Math.floor(oc) || 0);
-  const ocDmg = 1 + 0.45 * ocLv;   // +45% weapon damage per Overclock level
-  const ocRate = 1 + 0.3 * ocLv;   // +30% fire rate per Overclock level
+  const oc = m.oc;
+  const ocDmg = oc?.dmg ?? 0, ocMulti = oc?.multi ?? 0, ocRate = oc?.rate ?? 0, ocSuper = oc?.super ?? 0;
+  const mu = upg.multi + evo + ocMulti * OVERCLOCK_MULTI_STEP;
   let pellets = def.pellets ?? 1, burst = def.burst ?? 1, pierce = def.pierce ?? 0, chain = def.chain ?? 0;
   let count = def.count ?? 1, spread = def.spread ?? 0, radius = def.radius ?? 0, range = def.range ?? 240;
 
@@ -106,34 +160,27 @@ export function computeStats(def: WeaponDef, upg: Upg, m: { dmg: number; rate: n
     case 'flamethrower': range *= 1 + 0.18 * mu; break;
   }
 
-  // Overclock: +2 to the archetype's signature channel per level
-  // (projectiles / pellets / pierce / chains / blades / burst / blast)
-  if (ocLv > 0) {
-    const add = 2 * ocLv;
-    switch (def.archetype) {
-      case 'bullet': pierce += add; break;
-      case 'shotgun': pellets += add; break;
-      case 'burst': burst += add; break;
-      case 'melee_arc': spread += 10 * add; range += 3 * add; break;
-      case 'boomerang': case 'laser': pellets += add; break;
-      case 'lob_aoe': radius = (radius || 50) * (1 + 0.18 * add); break;
-      case 'chain_lightning': chain += add; break;
-      case 'orbit': case 'mine': case 'drone_summon': count += add; break;
-      case 'flamethrower': range *= 1 + 0.12 * add; break;
-    }
+  // Overclock SUPER: piercing rounds + wider AoE/blast/reach
+  if (ocSuper > 0) {
+    pierce += ocSuper;
+    if (radius > 0) radius *= 1 + 0.15 * ocSuper;
+    if (def.archetype === 'melee_arc') { spread += 8 * ocSuper; range += 6 * ocSuper; }
+    else if (def.archetype === 'chain_lightning') chain += ocSuper;
+    else if (def.archetype === 'flamethrower') range *= 1 + 0.08 * ocSuper;
   }
 
   const rl = Math.pow(0.84, upg.reload);
   return {
-    damage: def.damage * (1 + 0.25 * upg.dmg) * (evo ? 1.25 : 1) * m.dmg * ocDmg,
-    rate: Math.max(0.25, def.fireRate * (1 + 0.18 * upg.rate) * (evo ? 1.15 : 1) * m.rate * ocRate),
-    pellets, burst, pierce, chain, count, spread, radius: def.archetype === 'mine' ? (def.radius ?? 50) * (1 + 0.15 * ocLv) : radius, range,
+    damage: def.damage * (1 + 0.25 * upg.dmg) * (evo ? 1.25 : 1) * m.dmg * (1 + OVERCLOCK_DMG_STEP * ocDmg),
+    rate: Math.max(0.25, def.fireRate * (1 + 0.18 * upg.rate) * (evo ? 1.15 : 1) * m.rate * (1 + OVERCLOCK_RATE_STEP * ocRate)),
+    pellets, burst, pierce, chain, count, spread,
+    radius: def.archetype === 'mine' ? (def.radius ?? 50) * (1 + 0.15 * ocSuper) : radius, range,
     speed: def.speed ?? 340,
     mag: def.ammoMode === 'ammo' ? Math.max(3, Math.round((def.mag ?? 8) * 1.5 * (1 + 0.22 * upg.reload))) : 0,
     reload: Math.max(0.45, (def.reload ?? 1.4) * 0.62 * rl),
     heat: (def.heat ?? 0.05) * 0.8 * rl,
     cool: (def.cool ?? 0.4) * 1.35 / rl,
-    crit: Math.min(0.95, (def.crit ?? 0.05) + m.crit + 0.08 * upg.crit + 0.04 * ocLv),
+    crit: Math.min(0.85, (def.crit ?? 0.05) + m.crit + 0.08 * upg.crit),
     critMult: (def.critMult ?? 2) + 0.2 * upg.crit,
     knock: Math.max(def.archetype === 'melee_arc' ? 72 : 20, def.knock ?? 20),
     statusChance: def.status ? Math.min(1, def.status.chance + 0.15 * upg.crit) : 0,
@@ -228,12 +275,17 @@ export function buildCards(eng: Engine): LevelCard[] {
   const openRelics = RELIC_IDS.filter((id) => getRelic(eng, id) < 5).sort(() => Math.random() - 0.5);
   const swaps = pickSwaps(eng, 1);
   const cards: LevelCard[] = [];
+  const ocUnlocked = eng.overclock.unlocked;
 
   // 1. Always offer 1 weapon upgrade card (shows EVOLVE at Lv.4 -> Lv.5)
   cards.push(upgradeCard(w.def, w.upg, w.level, kinds[0]));
 
-  // 2. Offer 2 permanent stackable Relics (break single-weapon limits!)
-  const nRelics = Math.min(2, openRelics.length);
+  // 2. Wave 8+: one gold/mythic stackable Overclock card for the equipped weapon
+  if (ocUnlocked) cards.push(overclockCard(eng));
+
+  // 3. Permanent stackable Relics (1 slot after Overclock unlocks, 2 before)
+  const relicSlots = ocUnlocked ? 1 : 2;
+  const nRelics = Math.min(relicSlots, openRelics.length);
   for (let i = 0; i < nRelics; i++) cards.push(relicCard(eng, openRelics[i]));
 
   // Fill any missing Relic slots with extra weapon upgrades
@@ -241,55 +293,45 @@ export function buildCards(eng: Engine): LevelCard[] {
     cards.push(upgradeCard(w.def, w.upg, w.level, kinds[i]));
   }
 
-  // 3. Offer 1 weapon swap card keeping almost all your level!
+  // 4. Offer 1 weapon swap card keeping almost all your level!
   const newLevel = Math.max(1, w.level - 1);
   for (const s of swaps) cards.push({ type: 'swap', weapon: s, newLevel });
-
-  // 4. Wave 8+: guaranteed Overclock card in the pool (modal stays at 4 cards;
-  //    the Armory drop every 2 waves covers weapon swaps from here on)
-  if (eng.overclockUnlocked) {
-    cards.unshift(overclockCard(eng));
-    if (cards.length > 4) cards.pop();
-  }
   return cards;
 }
 
-// ── Armory Weapon Crate (weapon_break intermission) ──────────────────────────
-// 3–4 distinct weapons at the player's CURRENT weapon level — swapping from
-// the crate never penalizes weapon level. Reuses the level-up card modal.
-export function buildArmoryCards(eng: Engine): LevelCard[] {
-  const keepLevel = Math.max(1, eng.weapon.level);
-  const pool = pickSwaps(eng, 4);
-  const cards: LevelCard[] = pool.map((s) => ({ type: 'swap' as const, weapon: s, newLevel: keepLevel }));
-  // Pad to at least 3 offers with upgrades of the current weapon if the
-  // weapon pool runs dry (e.g. every weapon already unlocked/owned tier).
-  const kinds = availableKinds(eng.weapon.def);
-  let guard = 0;
-  while (cards.length < 3 && guard++ < 6) {
-    cards.push(upgradeCard(eng.weapon.def, eng.weapon.upg, eng.weapon.level, kinds[cards.length % kinds.length]));
+/** 3–4 distinct armory weapon offers (never duplicates the equipped weapon). */
+export function pickArmoryOffers(eng: Engine, n = 4): WeaponDef[] {
+  const excl = (w: WeaponDef) => w.id !== eng.weapon.def.id;
+  const gate = Math.max(eng.level, eng.wave);
+  let pool = WEAPONS.filter((w) => excl(w) && (w.minLevel ?? 1) <= gate);
+  if (pool.length < 3) pool = WEAPONS.filter(excl);
+  const out: WeaponDef[] = [];
+  const stage = Math.min(2.8, (eng.level - 1) / 6);
+  while (out.length < n && pool.length) {
+    const weights = pool.map((w) => RARITY_BASE[w.rarity] * (w.weight ?? 1) * (1 + RARITY_ORDER.indexOf(w.rarity) * stage));
+    let r = Math.random() * weights.reduce((a, b) => a + b, 0), i = 0;
+    for (; i < weights.length - 1; i++) { r -= weights[i]; if (r <= 0) break; }
+    out.push(pool[i]);
+    pool.splice(i, 1);
   }
-  return cards;
+  return out;
+}
+
+/** Armory modal offers: 3–4 distinct weapons, keeping the current weapon level exactly. */
+export function buildArmoryCards(eng: Engine): LevelCard[] {
+  const level = eng.weapon.level;
+  return pickArmoryOffers(eng, 4).map((weapon) => ({ type: 'swap', weapon, newLevel: level }));
 }
 
 export function applyCard(eng: Engine, card: LevelCard) {
+  const ocKind = getOverclockFromCard(card);
+  if (ocKind) {
+    applyOverclock(eng, ocKind);
+    return;
+  }
   const relicId = getRelicFromCard(card);
   if (relicId) {
     addRelic(eng, relicId);
-    return;
-  }
-  // ── Overclock (التطوير الجبار): stackable beyond Lv.5, no weapon-level change ──
-  if (OC_CARD_MAP.has(card)) {
-    eng.overclockLevel = Math.max(0, Math.floor(eng.overclockLevel) || 0) + 1;
-    eng.ocSuperRounds = true; // explosive golden super-rounds from the first pick
-    eng.refreshStats();
-    const p = eng.p;
-    eng.ring(p.x, p.y, '#ffb020', 96, 0.6);
-    eng.ring(p.x, p.y, '#ff3a5a', 64, 0.45);
-    eng.spark(p.x, p.y - 6, '#ffb020', 34, 185, 0.7, 2, true);
-    eng.spark(p.x, p.y - 6, '#ff3a5a', 20, 145, 0.6, 2, true);
-    eng.shake(6);
-    eng.toast(`⚡ OVERCLOCK Lv.${eng.overclockLevel}!`, 'التطوير الجبار! +45% ضرر +30% سرعة', 'upgrade');
-    sfx.play('levelup'); sfx.play('boss');
     return;
   }
   const w = eng.weapon;
@@ -327,6 +369,10 @@ export function muzzlePos(eng: Engine) {
 
 function mk(eng: Engine, x: number, y: number, ang: number, speed: number, o: Partial<Bullet>): Bullet {
   const ws = eng.ws, def = eng.weapon.def;
+  const kind = o.kind ?? 'bullet';
+  const ocSuper = eng.overclock.super;
+  // Overclock SUPER: explosive super-rounds on real projectiles (explicit grenade aoe in `o` still wins)
+  const superAoe = ocSuper > 0 && (kind === 'bullet' || kind === 'boomerang') ? 24 + 9 * ocSuper : 0;
   return {
     x, y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed, r: 2,
     dmg: ws.damage * feverDmgMult(eng),
@@ -334,17 +380,22 @@ function mk(eng: Engine, x: number, y: number, ang: number, speed: number, o: Pa
     color: px(def.color), kind: 'bullet',
     crit: Math.min(0.95, ws.crit + feverCritAdd(eng)),
     critMult: ws.critMult, knock: ws.knock, status: def.status,
-    statusChance: ws.statusChance, aoe: 0, ox: x, oy: y, ret: false, speed, grow: 0, tx: 0, ty: 0, spin: 0, trail: 0, maxDist: 0, size: 2, ...o,
+    statusChance: ws.statusChance, aoe: superAoe, ox: x, oy: y, ret: false, speed, grow: 0, tx: 0, ty: 0, spin: 0, trail: 0, maxDist: 0, size: 2, ...o,
   };
 }
 
 function flash(eng: Engine, m: { x: number; y: number }) {
-  const col = css(eng.weapon.def.color);
-  const oc = eng.overclockLevel > 0;
-  eng.weapon.flash = oc ? 0.17 : 0.08;
-  eng.spark(m.x, m.y, col, oc ? 10 : 4, oc ? 155 : 95, oc ? 0.22 : 0.14, 2, true);
-  eng.spark(m.x, m.y, '#ffffff', oc ? 5 : 2, oc ? 115 : 65, oc ? 0.14 : 0.09, 1, true);
-  if (oc) eng.spark(m.x, m.y, '#ffb020', 6, 130, 0.2, 2, true); // golden overclock sparks
+  const def = eng.weapon.def;
+  const col = css(def.color);
+  const ocT = overclockTier(eng.overclock);
+  eng.weapon.flash = 0.08 + (ocT > 0 ? 0.02 : 0);
+  eng.spark(m.x, m.y, col, 4, 95, 0.14, 2, true);
+  eng.spark(m.x, m.y, '#ffffff', 2, 65, 0.09, 1, true);
+  if (ocT > 0) {
+    const n = Math.min(10, 2 + ocT);
+    eng.spark(m.x, m.y, '#ffd24a', n, 135, 0.2, 2, true);
+    eng.spark(m.x, m.y, '#ff3b4a', Math.max(2, n - 2), 110, 0.16, 1, true);
+  }
 }
 
 function shoot(eng: Engine, n: number, tight: boolean) {
@@ -352,18 +403,10 @@ function shoot(eng: Engine, n: number, tight: boolean) {
   const spread = tight ? 0 : ((ws.spread || def.spread || 0) * Math.PI) / 180;
   const shot = def.archetype === 'shotgun';
   const heavy = !shot && def.damage >= 28;
-  // Overclock super-rounds: heavier tracers that detonate on death (combat.ts)
-  const oc = eng.ocSuperRounds ? Math.max(1, Math.floor(eng.overclockLevel) || 1) : 0;
-  const ocAoe = oc > 0 ? 26 + oc * 10 : 0;
   for (let i = 0; i < n; i++) {
     const off = n > 1 ? (i / (n - 1) - 0.5) * spread + (Math.random() - 0.5) * spread * 0.3 : (Math.random() - 0.5) * 0.04;
     const sp = ws.speed * (shot ? 0.86 + Math.random() * 0.28 : 1);
-    eng.bullets.push(mk(eng, m.x, m.y, a + off, sp, {
-      life: ws.range / sp, maxLife: ws.range / sp, pierce: ws.pierce,
-      r: heavy ? 3 : 2,
-      size: oc > 0 ? (heavy ? 6 : shot ? 4 : 5) : heavy ? 4 : shot ? 2 : 3,
-      ...(oc > 0 ? { aoe: ocAoe } : {}),
-    }));
+    eng.bullets.push(mk(eng, m.x, m.y, a + off, sp, { life: ws.range / sp, maxLife: ws.range / sp, pierce: ws.pierce, r: heavy ? 3 : 2, size: heavy ? 4 : shot ? 2 : 3 }));
   }
   flash(eng, m);
   eng.casing(m.x, m.y, a);
@@ -392,7 +435,7 @@ function beam(eng: Engine, ang: number) {
   hitLootBugSeg(eng, m.x, m.y, ex, ey, 5, dmg);
   eng.ebullets = eng.ebullets.filter((b) => segDist(b.x, b.y, m.x, m.y, ex, ey) > 6);
   for (const c of eng.crates) if (segDist(c.x, c.y, m.x, m.y, ex, ey) <= c.r + 3) eng.damageCrates(c.x, c.y, 2, 1);
-  eng.beams.push({ pts: [m.x, m.y, ex, ey], t: 0.17, max: 0.17, color: px(def.color), w: eng.overclockLevel > 0 ? 9 : 5, kind: 'laser' });
+  eng.beams.push({ pts: [m.x, m.y, ex, ey], t: 0.17, max: 0.17, color: px(def.color), w: 5, kind: 'laser' });
   eng.spark(ex, ey, css(def.color), 6, 80, 0.3, 1, true);
 }
 
