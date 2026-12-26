@@ -176,6 +176,17 @@ export const NATIVE: Record<SpriteShape, Nat> = {
   beast: { S: 30, foot: 27, float: 0 },
   bomb: { S: 22, foot: 20, float: 0 },
   golem: { S: 56, foot: 53, float: 0 },
+  dragon: { S: 40, foot: 35, float: 4 },
+  croc: { S: 34, foot: 29, float: 0 },
+  lion: { S: 32, foot: 28, float: 0 },
+  snake: { S: 26, foot: 23, float: 0 },
+  scorpion: { S: 30, foot: 26, float: 0 },
+  spider: { S: 26, foot: 22, float: 0 },
+  bat: { S: 26, foot: 21, float: 6 },
+  turtle: { S: 28, foot: 24, float: 0 },
+  skeleton: { S: 28, foot: 26, float: 0 },
+  bird: { S: 28, foot: 22, float: 6 },
+  mimic: { S: 26, foot: 23, float: 0 },
 };
 
 const DARK = 0x140c24;
@@ -408,9 +419,333 @@ function drawGolem(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
   P.dot(19, 0 + bob, 0xffffff); P.dot(34, 0 + bob, 0xffffff);
 }
 
+// ── 11 new creature shapes ───────────────────────────────────────────────────
+function drawDragon(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
+  const rp = ramp(rc.primary), sc = ramp(rc.secondary), ac = ramp(rc.accent);
+  const gl = rc.glow ?? rc.accent;
+  const flap = [0, -3, -1, 2][f] ?? 0;
+  const bob = [0, -1, 0, 1][f] ?? 0;
+  // curved spiked tail
+  P.line(12, 26 + bob, 5, 29 + bob, rp.mid, 2.2);
+  P.line(5, 29 + bob, 2, 24 + bob, rp.base, 1.6);
+  P.rect(1, 22 + bob, 2.6, 2.6, rc.accent); P.dot(1, 22 + bob, 0xffffff);
+  // rear wing
+  P.ell(10, 13 + flap + bob, 6, 7.5, sc);
+  P.line(14, 18 + bob, 4, 7 + flap + bob, rp.hi, 1.4);
+  P.line(11, 15 + bob, 5, 14 + flap + bob, rp.deep, 1);
+  // main wing
+  P.ell(18, 12 + flap + bob, 7.5, 6.2, sc, true);
+  P.line(19, 17 + bob, 10, 4 + flap + bob, rp.spec, 1.5);
+  P.line(14, 10 + flap + bob, 12, 16 + flap + bob, rp.deep, 1);
+  P.line(18, 9 + flap + bob, 18, 17 + flap + bob, rp.deep, 1);
+  P.dot(10, 4 + flap + bob, rc.accent);
+  // legs + claws
+  const lL = f === 1 ? 2 : 0, lR = f === 3 ? 2 : 0;
+  P.box(13, 27 + bob, 4, 6 - lL, rp, 1); P.box(21, 27 + bob, 4, 6 - lR, rp, 1);
+  P.rect(14, 33 - lL + bob, 4, 1.5, ac.base); P.rect(22, 33 - lR + bob, 4, 1.5, ac.base);
+  // torso & plated belly
+  P.ell(18.5, 24 + bob, 8.2, 6.4, rp, true);
+  P.ell(20.5, 26.2 + bob, 5, 3.4, ac, true);
+  // dorsal spines
+  P.rect(12, 18 + bob, 1.6, 2.2, rc.accent); P.rect(16, 17 + bob, 1.6, 2.2, rc.accent);
+  // neck & horned head
+  P.box(23, 14 + bob, 6, 9, rp, 2);
+  P.ell(28.5, 12.5 + bob, 5.4, 4.4, rp, true);
+  P.box(29, 12 + bob, 7.5, 3.4, rp, 1);
+  // horns
+  P.line(25, 9 + bob, 22, 4 + bob, rc.accent, 1.4);
+  P.line(28, 9 + bob, 26, 5 + bob, rc.accent, 1.2);
+  // eye
+  P.rect(28, 11 + bob, 2.4, 2, gl); P.dot(28, 11 + bob, 0xffffff);
+  // jaw + fire breath on atk
+  if (atk) {
+    P.box(29, 15.8 + bob, 6.5, 2, sc, 0);
+    P.rect(31, 14.8 + bob, 1, 1.2, 0xffffff); P.rect(33, 14.8 + bob, 1, 1.2, 0xffffff);
+    P.rect(35, 14 + bob, 3, 2.5, gl); P.dot(37, 14.5 + bob, 0xffffff);
+  } else {
+    P.rect(30, 14.6 + bob, 5.5, 1, DARK); P.dot(34, 14.8 + bob, 0xffffff);
+  }
+}
+
+function drawCroc(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
+  const rp = ramp(rc.primary), sc = ramp(rc.secondary), dk = ramp(mix(rc.primary, 0x101812, 0.45));
+  const wag = [0, 1.5, 0, -1.5][f] ?? 0;
+  const g1 = f % 2 === 0 ? 1 : -1;
+  // serrated tail
+  P.line(12, 21, 2, 20 + wag, rp.mid, 3.4);
+  P.line(4, 20 + wag, 1, 19.5 + wag, rp.deep, 2);
+  P.rect(5, 17 + wag, 2, 2, rc.accent); P.rect(9, 16.5, 2, 2, rc.accent);
+  // stubby legs
+  P.box(10, 23, 3.6, 5 + g1 * 0.5, dk, 1); P.box(19, 23, 3.6, 5 - g1 * 0.5, dk, 1);
+  P.rect(11, 27 + g1 * 0.5, 3, 1.4, rc.accent); P.rect(20, 27 - g1 * 0.5, 3, 1.4, rc.accent);
+  // flat armored body + ridges
+  P.ell(16, 20.5, 8.6, 4.4, rp, true);
+  P.ell(16, 23.2, 6.8, 1.8, sc);
+  for (let i = 0; i < 4; i++) P.rect(11 + i * 2.8, 15.2 + (i % 2) * 0.6, 2, 2, sc.deep);
+  // head & long jaws
+  P.ell(22.5, 18.5, 4.6, 3.8, rp, true);
+  if (atk) {
+    P.line(24, 17.6, 31, 14.5, rp.base, 2.2);
+    P.line(24, 20.4, 31, 22.8, sc.base, 2);
+    P.rect(26, 17.2, 1.2, 1.6, 0xffffff); P.rect(28.5, 16, 1.2, 1.6, 0xffffff);
+    P.rect(27, 20.4, 1.2, 1.4, 0xffffff); P.rect(29.5, 21.2, 1.2, 1.4, 0xffffff);
+    P.rect(25, 18.6, 4, 2.2, DARK);
+  } else {
+    P.box(24, 17.4, 8, 2.6, rp, 0);
+    P.box(24, 20, 7.6, 1.8, sc, 0);
+    for (let x = 25; x < 31; x += 2) P.dot(x, 19.8, 0xffffff);
+    P.dot(30.5, 17.6, DARK);
+  }
+  // predatory raised eye
+  P.rect(21.5, 14.2, 3, 2.6, rp.hi);
+  P.rect(22.2, 14.8, 2, 1.6, rc.glow ?? rc.accent); P.dot(23, 14.8, DARK);
+}
+
+function drawLion(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
+  const rp = ramp(rc.primary), sc = ramp(rc.secondary), dk = ramp(mix(rc.primary, 0x1e140c, 0.42));
+  const gait = [[0, 2], [2, 0], [0, 2], [2, 0]][f] ?? [0, 0];
+  // tufted tail
+  P.line(6, 17, 2.5, 12 + (f % 2), rp.mid, 1.4);
+  P.ell(2.6, 11.2 + (f % 2), 2, 1.8, sc, true);
+  // legs
+  P.box(7, 20, 3.2, 7 - gait[0], dk, 1); P.box(10.5, 20, 3, 7 - gait[1], rp, 1);
+  P.box(16.5, 20, 3.2, 7 - gait[1], dk, 1); P.box(20, 20, 3, 7 - gait[0], rp, 1);
+  // muscular torso
+  P.ell(13.8, 17.6, 8.6, 5.4, rp, true);
+  // iconic shaggy mane
+  P.ell(21.4, 14.2, 6.4, 6.6, sc, true);
+  P.rect(17, 8, 2, 2.4, sc.hi); P.rect(20.5, 6.8, 2.4, 2.4, sc.hi); P.rect(24, 8.2, 2, 2.2, sc.base);
+  P.rect(15.5, 14, 2, 2.6, sc.mid);
+  // ears & face
+  P.ell(19.5, 9.2, 1.8, 1.6, rp); P.ell(24.5, 9.2, 1.8, 1.6, rp);
+  P.ell(23.5, 14.2, 4.4, 4, rp, true);
+  P.ell(26.6, 15.8, 2.2, 1.8, ramp(mix(rc.primary, 0xffffff, 0.25)));
+  P.dot(27.6, 14.8, DARK);
+  // fierce eye
+  P.rect(22.4, 12.6, 2.2, 1.8, rc.glow ?? rc.accent); P.dot(23.6, 12.8, DARK);
+  // roaring jaw
+  if (atk) {
+    P.rect(25, 16.6, 3.4, 2.6, DARK);
+    P.dot(25.6, 16.6, 0xffffff); P.dot(27.4, 16.6, 0xffffff);
+  } else {
+    P.rect(25.5, 16.8, 2.4, 1, DARK);
+  }
+}
+
+function drawSnake(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
+  const rp = ramp(rc.primary), sc = ramp(rc.secondary);
+  const sw = [0, 1, 0, -1][f] ?? 0;
+  // coiled base
+  P.ell(11.5, 19.6, 8.4, 3.2, rp, true);
+  P.ell(11.5, 17, 6.4, 2.8, rp, true);
+  P.ell(11.5, 17.6, 4.2, 1.4, sc);
+  P.rect(19, 19.2, 3, 1.6, rp.mid); P.dot(22, 18.8, rc.accent);
+  // upright neck
+  P.box(10 + sw * 0.4, 8, 4.6, 9, rp, 1);
+  // flared cobra hood
+  P.ell(12 + sw * 0.6, 10, 6.4, 4.6, sc, true);
+  P.dot(8 + sw * 0.6, 9.6, rc.accent); P.dot(15.6 + sw * 0.6, 9.6, rc.accent);
+  // head
+  P.box(10 + sw * 0.6, 4.6, 7.6, 4.6, rp, 2);
+  P.rect(14.6 + sw * 0.6, 5.6, 2, 1.6, rc.glow ?? rc.accent); P.dot(15.6 + sw * 0.6, 5.6, DARK);
+  // tongue & fangs
+  const tx = 17.8 + sw * 0.6;
+  if (atk || f === 1) {
+    P.line(tx, 7.6, tx + 3.4, 7.6, 0xff4a6a, 1);
+    P.dot(tx + 4, 6.6, 0xff4a6a); P.dot(tx + 4, 8.6, 0xff4a6a);
+  }
+  P.dot(16.6 + sw * 0.6, 8.6, 0xffffff);
+}
+
+function drawScorpion(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
+  const rp = ramp(rc.primary), sc = ramp(rc.secondary);
+  const gl = rc.glow ?? rc.accent;
+  // 4 pairs of skittering legs
+  for (let i = 0; i < 4; i++) {
+    const x = 9 + i * 3.4, ph = (f + i) % 2 ? 1.5 : -1.5;
+    P.line(x, 19, x + ph, 24.5, sc.deep, 1.1);
+  }
+  // arched venom tail
+  const sway = [0, 1, 0, -1][f] ?? 0;
+  P.ell(6.5, 16.5, 2.8, 2.8, rp, true);
+  P.ell(4.8, 12, 2.5, 2.8, sc, true);
+  P.ell(7 + sway * 0.4, 7.5, 2.6, 2.4, rp, true);
+  P.ell(11.5 + sway * 0.5, 5.2, 2.6, 2.2, sc, true);
+  // glowing stinger tip
+  P.line(14 + sway * 0.5, 5.2, 17.5 + sway * 0.5, 6.6, gl, 1.6);
+  P.dot(18 + sway * 0.5, 7, 0xffffff);
+  // armored body
+  P.ell(14.5, 17.8, 7.2, 4.2, rp, true);
+  P.rect(11, 15, 1.4, 5, sc.deep); P.rect(14.5, 14.5, 1.4, 5.4, sc.deep); P.rect(18, 15.4, 1.4, 4.6, sc.deep);
+  // eyes
+  P.dot(19.6, 16.2, gl); P.dot(21, 16.6, gl);
+  // twin pincers
+  const py = atk ? -2.5 : 0;
+  P.line(20, 17.5, 23, 13.5 + py, sc.base, 1.6);
+  P.ell(25, 12.2 + py, 2.8, 2, rp, true); P.rect(25.6, 12 + py, 2.4, 1, DARK);
+  P.line(20, 19.5, 23.5, 20.5 - py * 0.5, sc.base, 1.6);
+  P.ell(25.5, 21 - py * 0.5, 2.8, 2, rp, true); P.rect(26, 20.6 - py * 0.5, 2.4, 1, DARK);
+}
+
+function drawSpider(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
+  const rp = ramp(rc.primary), sc = ramp(rc.secondary);
+  const gl = rc.glow ?? rc.accent;
+  // 8 angled arachnid legs
+  for (let i = 0; i < 4; i++) {
+    const lift = (f + i) % 2 ? -1.4 : 1.2;
+    const base = 9 + i * 2.6;
+    const outX = 2 + i * 1.4;
+    P.line(base, 12, outX, 7 + lift, sc.base, 1); P.line(outX, 7 + lift, Math.max(1, outX - 1.5), 14 + lift, sc.deep, 1);
+    P.line(base + 2, 13, 24 - i * 1.2, 8 - lift, sc.base, 1); P.line(24 - i * 1.2, 8 - lift, Math.min(24, 24.5 - i * 0.8), 16 - lift, sc.deep, 1);
+  }
+  // big rear abdomen + hourglass/accent mark
+  P.ell(8.6, 12.6, 6.2, 5.4, rp, true);
+  P.rect(6.8, 10.6, 3.2, 1.6, rc.accent); P.rect(7.6, 12.2, 1.6, 1.4, rc.accent); P.rect(6.8, 13.6, 3.2, 1.4, rc.accent);
+  // front head + glowing cluster eyes + fangs
+  P.ell(16.6, 13.4, 4, 3.4, sc, true);
+  P.dot(16, 12, gl); P.dot(18, 12, gl); P.dot(17, 13.2, gl); P.dot(19, 13.2, gl);
+  if (atk) {
+    P.line(18.6, 16, 20.6, 18.5, 0xffffff, 1.2); P.line(16.4, 16, 17.6, 18.5, 0xffffff, 1.2);
+  } else {
+    P.dot(18.2, 16.4, 0xffffff); P.dot(16.8, 16.4, 0xffffff);
+  }
+}
+
+function drawBat(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
+  const rp = ramp(rc.primary), sc = ramp(rc.secondary);
+  const up = [0, -3.5, 1, -2][f] ?? 0;
+  const wy = 11 + up;
+  // wide scalloped wings
+  P.ell(5.5, wy, 4.8, 3.8, sc, true);
+  P.line(10, 12, 1.8, wy - 2.5, rp.hi, 1.2);
+  P.ell(20.5, wy, 4.8, 3.8, sc, true);
+  P.line(16, 12, 24.2, wy - 2.5, rp.hi, 1.2);
+  // fuzzy body & pointed ears
+  P.ell(13, 12.5, 4.8, 5, rp, true);
+  P.line(10, 8.6, 9, 3.8, rp.base, 1.6); P.dot(9.4, 6.2, rc.accent);
+  P.line(16, 8.6, 17, 3.8, rp.base, 1.6); P.dot(16.6, 6.2, rc.accent);
+  // feet
+  P.dot(11.4, 17.8, sc.mid); P.dot(14.6, 17.8, sc.mid);
+  // glowing eyes + fangs
+  P.rect(10.6, 10.6, 1.8, 1.8, rc.glow ?? rc.accent); P.rect(13.8, 10.6, 1.8, 1.8, rc.glow ?? rc.accent);
+  if (atk) {
+    P.rect(11, 13.6, 4, 2.2, DARK); P.dot(11.4, 13.6, 0xffffff); P.dot(14, 13.6, 0xffffff);
+  } else {
+    P.rect(11.6, 13.8, 2.8, 1, DARK); P.dot(11.6, 14.4, 0xffffff); P.dot(13.8, 14.4, 0xffffff);
+  }
+}
+
+function drawTurtle(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
+  const rp = ramp(rc.primary), sc = ramp(rc.secondary);
+  const g1 = f % 2 === 0 ? 1 : -1;
+  // tiny tail & 4 thick feet
+  P.rect(2, 18.6, 3, 1.8, sc.mid);
+  P.box(6.6, 18, 4.4, 4.6 + g1 * 0.5, sc, 1); P.box(14.6, 18, 4.4, 4.6 - g1 * 0.5, sc, 1);
+  // thick shell dome + hex ridge markings
+  P.ell(12, 14, 9.2, 7.2, rp, true);
+  P.box(4, 17.6, 16, 2.8, sc, 1);
+  P.line(7, 10, 17, 10, rp.deep, 1);
+  P.line(12, 7, 12, 17, rp.deep, 1);
+  P.line(7.5, 11, 9.5, 17, rp.deep, 1); P.line(16.5, 11, 14.5, 17, rp.deep, 1);
+  // glowing shell gem/cracks
+  P.rect(10.8, 11.4, 2.4, 2.4, rc.accent); P.dot(10.8, 11.4, 0xffffff);
+  P.dot(7.4, 14, rc.accent); P.dot(16.4, 14, rc.accent);
+  // tough head poking out right
+  const hx = atk ? 23.2 : 21.5;
+  P.box(18.5, 15.6, hx - 18.5 + 3, 3.8, sc, 1);
+  P.ell(hx, 15.4, 3.4, 3, sc, true);
+  P.rect(hx + 0.6, 14.2, 1.6, 1.4, rc.glow ?? rc.accent);
+  if (atk) P.rect(hx + 1.6, 16.4, 2.4, 1.4, DARK);
+}
+
+function drawSkeleton(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
+  const bn = ramp(rc.primary), sc = ramp(rc.secondary);
+  const gl = rc.glow ?? rc.accent;
+  const bob = [0, -1, 0, -1][f] ?? 0;
+  const lL = f === 1 ? 2 : 0, lR = f === 3 ? 2 : 0;
+  // bony legs
+  P.line(11, 19, 10, 25 - lL, bn.base, 1.6); P.rect(9, 24.4 - lL, 3, 1.4, sc.base);
+  P.line(15, 19, 16, 25 - lR, bn.base, 1.6); P.rect(15, 24.4 - lR, 3, 1.4, sc.base);
+  // pelvis & spine + distinct ribcage
+  P.rect(10.5, 18 + bob, 5, 2, bn.mid);
+  P.rect(12.2, 11.6 + bob, 1.6, 7, bn.deep);
+  for (let i = 0; i < 3; i++) P.rect(9.4, 12.6 + i * 2 + bob, 7.2, 1, bn.hi);
+  // left arm
+  P.line(9, 12.6 + bob, 6.4, 17.5 + bob, bn.base, 1.4);
+  // weapon arm (rusty sword/bow limb)
+  const ay = atk ? 8 : 13;
+  P.line(17, 12.6 + bob, 20.5, ay + bob, bn.base, 1.4);
+  P.line(21, ay + bob, 24.5, atk ? 13 + bob : 6 + bob, rc.accent, 1.6);
+  P.rect(19.6, ay - 0.5 + bob, 3, 1.4, sc.base);
+  // skull
+  P.ell(13, 7.4 + bob, 5, 4.8, bn, true);
+  P.rect(10.4, 10 + bob, 5.2, 2.6, bn.mid);
+  P.rect(10.6, 6.8 + bob, 2, 2.2, DARK); P.rect(13.6, 6.8 + bob, 2, 2.2, DARK);
+  P.dot(11.2, 7.4 + bob, gl); P.dot(14.2, 7.4 + bob, gl);
+  P.dot(12.8, 9.2 + bob, DARK);
+  P.dot(11.2, 11.4 + bob, DARK); P.dot(13, 11.4 + bob, DARK); P.dot(14.8, 11.4 + bob, DARK);
+}
+
+function drawBird(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
+  const rp = ramp(rc.primary), sc = ramp(rc.secondary);
+  const up = [0, -3.5, 0.5, -2][f] ?? 0;
+  // fan tail feathers
+  P.line(7, 14, 1.8, 11.5, sc.base, 2); P.line(7, 15, 2.2, 15.5, rc.accent, 1.8);
+  // sweeping back wing
+  P.ell(11, 9 + up, 5.2, 4, sc, true);
+  P.line(13, 12, 5, 3 + up, rc.accent, 1.2);
+  // main wing
+  P.ell(15, 11.5 + up * 0.8, 6.6, 4.2, rp, true);
+  P.line(11, 10 + up * 0.8, 7, 15 + up * 0.8, rc.accent, 1.1);
+  // streamlined torso & talons
+  P.ell(14.5, 14.5, 6.8, 4.2, rp, true);
+  P.line(12.5, 18.5, 11.5, 21.2, 0xffc83a, 1.2); P.line(16.5, 18.5, 16.5, 21.2, 0xffc83a, 1.2);
+  // head + crest feathers
+  P.ell(20.5, 11.5, 3.8, 3.4, rp, true);
+  P.line(19, 8.2, 16.5, 4.5, rc.accent, 1.3); P.line(20.5, 8, 19.5, 4.5, sc.hi, 1.2);
+  // fierce eye
+  P.rect(20.4, 10.6, 1.8, 1.6, rc.glow ?? 0xffffff); P.dot(21.4, 10.8, DARK);
+  // sharp hooked beak
+  P.rect(23.6, 11.2, 3, 2, 0xffc83a); P.dot(26, atk ? 13.4 : 12.6, 0xff9a2a);
+}
+
+function drawMimic(P: Painter, rc: SpriteRecipe, f: number, atk: boolean) {
+  const rp = ramp(rc.primary), sc = ramp(rc.secondary);
+  const hop = [0, -1, 0, -1][f] ?? 0;
+  const open = atk ? 4.5 : (f % 2 === 0 ? 2.5 : 1.5);
+  // sneaky little feet
+  P.rect(7.5, 20.6, 2.8, 2, sc.deep); P.rect(15.5, 20.6, 2.8, 2, sc.deep);
+  // chest base box
+  P.box(4.5, 12.5 + hop, 17, 8.5, rp, 1);
+  P.rect(4.5, 12.5 + hop, 2.2, 8.5, sc.base); P.rect(19.3, 12.5 + hop, 2.2, 8.5, sc.base);
+  P.rect(4.5, 19.6 + hop, 17, 1.4, sc.mid);
+  // lock plate
+  P.rect(11.4, 13.5 + hop, 3.2, 3.4, rc.accent); P.dot(12.6, 14.8 + hop, DARK);
+  // dark gaping maw + jagged teeth + tongue
+  P.rect(5.5, 12 - open + hop, 15, open + 1.2, DARK);
+  for (let x = 6.5; x < 19.5; x += 2.6) {
+    P.dot(x, 12.2 + hop, 0xffffff);
+    P.dot(x + 0.6, 12 - open + hop, 0xffffff);
+  }
+  // glowing eyes peering inside
+  P.rect(8, 12.2 - open * 0.55 + hop, 2, 1.6, rc.glow ?? rc.accent);
+  P.rect(16, 12.2 - open * 0.55 + hop, 2, 1.6, rc.glow ?? rc.accent);
+  // curling tongue on attack
+  if (atk) {
+    P.line(13, 13.6 + hop, 17, 17 + hop, 0xff4a7a, 2);
+    P.dot(17.6, 17.6 + hop, 0xff9ab8);
+  }
+  // hinged top chest lid
+  P.box(4.5, 6.2 - open + hop, 17, 6.2, rp, 2);
+  P.rect(4.5, 6.2 - open + hop, 2.2, 6.2, sc.base); P.rect(19.3, 6.2 - open + hop, 2.2, 6.2, sc.base);
+  P.rect(4.5, 11.4 - open + hop, 17, 1.2, sc.hi);
+}
+
 const SHAPES: Record<SpriteShape, (P: Painter, rc: SpriteRecipe, f: number, atk: boolean) => void> = {
   humanoid: drawHumanoid, blob: drawBlob, bug: drawBug, brute: drawBrute, robot: drawRobot,
   ghost: drawGhost, eyeball: drawEyeball, beast: drawBeast, bomb: drawBomb, golem: drawGolem,
+  dragon: drawDragon, croc: drawCroc, lion: drawLion, snake: drawSnake, scorpion: drawScorpion,
+  spider: drawSpider, bat: drawBat, turtle: drawTurtle, skeleton: drawSkeleton, bird: drawBird, mimic: drawMimic,
 };
 
 export function renderSpriteBuf(rc: SpriteRecipe, f: number, atk: boolean): PixBuf {
