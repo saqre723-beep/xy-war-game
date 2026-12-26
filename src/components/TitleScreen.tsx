@@ -36,7 +36,7 @@ function Backdrop({ world, hero }: { world: WorldDef; hero: HeroDef }) {
       }
       type It = { y: number; f: () => void };
       const items: It[] = [];
-      const hx = 168, hy = 84;
+      const hx = 156, hy = 66;
       items.push({ y: hy, f: () => {
         const fr = Math.floor(t * 9) % 4;
         ctx.drawImage(hs.frames[fr], Math.round(hx - hs.S / 2), Math.round(hy + hs.fo - hs.foot));
@@ -45,13 +45,12 @@ function Backdrop({ world, hero }: { world: WorldDef; hero: HeroDef }) {
         ctx.drawImage(wp.canvas, -WEAPON_GRIP.x, -WEAPON_GRIP.y); ctx.restore();
       } });
       foes.forEach((fs, i) => {
-        const x = ((t * (22 + (i % 3) * 5) + i * 52) % 330) - 60 - (i % 2) * 8, y = 36 + ((i * 29) % 80);
-        if (x > hx - 24) return;
+        const x = ((t * (22 + (i % 3) * 5) + i * 52) % 330) - 60 - (i % 2) * 8, y = 26 + ((i * 21) % 66);
+        if (x > hx - 22) return;
         items.push({ y, f: () => { ctx.drawImage(fs.frames[Math.floor(t * 7 + i) % 4], Math.round(x), Math.round(y + fs.fo - fs.foot)); } });
       });
-      if (bs) items.push({ y: 58, f: () => { ctx.globalAlpha = 0.55; ctx.drawImage(bs.frames[Math.floor(t * 3) % 4], 6, Math.round(34 + Math.sin(t) * 2)); ctx.globalAlpha = 1; } });
+      if (bs) items.push({ y: 50, f: () => { ctx.globalAlpha = 0.45; ctx.drawImage(bs.frames[Math.floor(t * 3) % 4], 8, Math.round(28 + Math.sin(t) * 2)); ctx.globalAlpha = 1; } });
       items.sort((a, b) => a.y - b.y).forEach((i) => i.f());
-      // muzzle bullets
       for (let i = 0; i < 4; i++) {
         const bx = hx - 12 - ((t * 150 + i * 60) % 160);
         ctx.fillStyle = '#ffe27a'; ctx.fillRect(Math.round(bx), hy + 1, 3, 2);
@@ -78,48 +77,87 @@ export default function TitleScreen({ onPlay }: { onPlay: (heroId: string, world
   const world = getWorld(save.selectedWorld) ?? defaultWorld();
   const go = (p: Panel) => { sfx.unlock(); setPanel(p); };
 
+  const navStyle = { padding: 'calc(var(--u) * 1.1) calc(var(--u) * 1.8)' };
+
   return (
     <div className="fixed inset-0 overflow-hidden" style={{ background: '#101618' }} onPointerDown={() => sfx.unlock()}>
       <Backdrop world={world} hero={hero} />
-      <div className="absolute inset-0" style={{ background: 'linear-gradient(90deg, rgba(6,12,15,0.92) 0%, rgba(6,12,15,0.7) 42%, rgba(6,12,15,0) 75%)' }} />
+      <div className="pointer-events-none absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(6,12,15,0.72) 0%, rgba(6,12,15,0.10) 32%, rgba(6,12,15,0.10) 60%, rgba(6,12,15,0.92) 100%)' }} />
+      <div className="pointer-events-none absolute inset-0" style={{ background: 'linear-gradient(90deg, rgba(6,12,15,0.55) 0%, rgba(6,12,15,0) 38%, rgba(6,12,15,0) 76%, rgba(6,12,15,0.42) 100%)' }} />
 
-      <div className="safe-pad absolute inset-0 flex flex-col">
-        <div className="flex items-start justify-between">
-          <div />
-          <div className="flex items-center gap-2">
-            <div className="px-chip t-md" style={{ borderColor: '#ffd24a', color: '#ffd24a', background: 'rgba(5,9,12,0.8)' }}>
+      <div className="safe-pad absolute inset-0 flex flex-col justify-between">
+        {/* top bar: logo left, coins + sound right */}
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="logo t-xl anim-pop" style={{ fontSize: 'calc(var(--u) * 11)' }}>XY WAR</div>
+            <div className="flex items-center gap-2">
+              <span className="px-shadow t-md tracking-[0.36em]" style={{ color: '#2ff0c0' }}>PIXEL</span>
+              <span className="rtl-box t-sm text-[#cfe0e6]" dir="rtl">حرب إكس واي</span>
+              <span className="t-xs text-[#6e8a96]">v1.0 • OFFLINE</span>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="px-chip t-md" style={{ borderColor: '#ffd24a', color: '#ffd24a', background: 'rgba(5,9,12,0.82)' }}>
               <i style={{ width: 'calc(var(--u)*3)', height: 'calc(var(--u)*3)', background: '#ffd24a', display: 'inline-block', boxShadow: '0 0 8px #ffd24a' }} />{save.coins}
             </div>
             <PxButton className="t-sm" onClick={() => { updateSave((d) => { d.audio.muted = !d.audio.muted; }); }} silent>{save.audio.muted ? '♪ OFF' : '♪ ON'}</PxButton>
           </div>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col justify-center gap-2" style={{ width: 'calc(var(--u) * 92)', maxWidth: '58%', minWidth: 300 }}>
-          <div>
-            <div className="logo t-xl anim-pop" style={{ fontSize: 'calc(var(--u) * 15)' }}>XY WAR</div>
-            <div className="flex items-center gap-2">
-              <span className="px-shadow t-lg tracking-[0.4em]" style={{ color: '#2ff0c0' }}>PIXEL</span>
-              <span className="rtl-box t-md text-[#cfe0e6]" dir="rtl">حرب إكس واي</span>
+        {/* bottom dock: hero/world + menu buttons left, PLAY button right */}
+        <div className="flex items-end justify-between gap-2">
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <button
+              type="button"
+              onClick={() => go('heroes')}
+              className="px-panel-flat flex items-center gap-2 px-2 py-1 text-left"
+              style={{ width: 'fit-content', maxWidth: '100%', cursor: 'pointer' }}
+            >
+              <SpriteImg recipe={hero.sprite} k={1} />
+              <div className="min-w-0">
+                <div className="t-xs truncate px-shadow text-white">{hero.name} <span className="rtl-box text-[#8fa6b0]" dir="rtl">{hero.nameAr}</span></div>
+                <div className="t-xs truncate text-[#2ff0c0]">▸ {world.name} <span className="rtl-box text-[#8fa6b0]" dir="rtl">{world.nameAr}</span></div>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-1.5">
+              <PxButton className="t-xs" style={navStyle} onClick={() => go('heroes')}>
+                <div className="flex flex-col items-center leading-tight">
+                  <span>☺ HEROES</span>
+                  <span className="rtl-box text-[#cfe0e6]">الأبطال</span>
+                </div>
+              </PxButton>
+              <PxButton className="t-xs" style={navStyle} onClick={() => go('worlds')}>
+                <div className="flex flex-col items-center leading-tight">
+                  <span>◍ WORLDS</span>
+                  <span className="rtl-box text-[#cfe0e6]">العوالم</span>
+                </div>
+              </PxButton>
+              <PxButton className="t-xs" style={navStyle} onClick={() => go('armory')}>
+                <div className="flex flex-col items-center leading-tight">
+                  <span>⚔ ARMORY</span>
+                  <span className="rtl-box text-[#cfe0e6]">الترسانة</span>
+                </div>
+              </PxButton>
+              <PxButton className="t-xs" style={navStyle} onClick={() => go('settings')}>
+                <div className="flex flex-col items-center leading-tight">
+                  <span>⚙ SETTINGS</span>
+                  <span className="rtl-box text-[#cfe0e6]">الإعدادات</span>
+                </div>
+              </PxButton>
             </div>
           </div>
 
-          <div className="px-panel-flat flex items-center gap-2 p-1.5" style={{ width: 'fit-content' }}>
-            <SpriteImg recipe={hero.sprite} k={1} />
-            <div className="min-w-0">
-              <div className="t-sm px-shadow">{hero.name} <span className="rtl-box text-[#8fa6b0]" dir="rtl">{hero.nameAr}</span></div>
-              <div className="t-xs text-[#2ff0c0]">▸ {world.name} <span className="rtl-box text-[#8fa6b0]" dir="rtl">{world.nameAr}</span></div>
-            </div>
-          </div>
-
-          <PxButton variant="primary" className="t-lg anim-pop" style={{ padding: 'calc(var(--u) * 2.4) calc(var(--u) * 4)', letterSpacing: '0.2em' }} onClick={() => { sfx.play('swap'); onPlay(hero.id, world.id); }}>▶ PLAY <span className="rtl-box t-md">العب</span></PxButton>
-          <div className="grid grid-cols-2 gap-2">
-            <PxButton className="t-sm" onClick={() => go('heroes')}>☺ HEROES <span className="rtl-box">الأبطال</span></PxButton>
-            <PxButton className="t-sm" onClick={() => go('worlds')}>◍ WORLDS <span className="rtl-box">العوالم</span></PxButton>
-            <PxButton className="t-sm" onClick={() => go('armory')}>⚔ ARMORY <span className="rtl-box">الترسانة</span></PxButton>
-            <PxButton className="t-sm" onClick={() => go('settings')}>⚙ SETTINGS <span className="rtl-box">الإعدادات</span></PxButton>
-          </div>
+          <PxButton
+            variant="primary"
+            className="t-lg anim-pop shrink-0"
+            style={{ padding: 'calc(var(--u) * 2.2) calc(var(--u) * 4.5)', letterSpacing: '0.14em' }}
+            onClick={() => { sfx.play('swap'); onPlay(hero.id, world.id); }}
+          >
+            ▶ PLAY <span className="rtl-box t-md">العب</span>
+          </PxButton>
         </div>
-        <div className="t-xs text-[#4a6470]">v1.0 • STAGE 1 CORE • OFFLINE</div>
       </div>
 
       {panel === 'heroes' && <HeroesPanel save={save} onBack={() => setPanel(null)} />}
