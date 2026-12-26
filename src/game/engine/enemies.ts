@@ -13,11 +13,11 @@ import { LW, LH, newStatus, type Enemy } from './entities';
 import { addZone, damageEnemy, killEnemy } from './combat';
 
 // ── إعدادات سرعة الرسبنة وعدد الوحوش وصعوبة الحلقات ─────────────────────────
-export const MAX_ENEMIES = 45;          // سقف الوحوش بأول 5 ويفات (يزيد تدريجياً لحد 65)
-const SPAWN_INTERVAL_MULT = 1.85;       // كل ما كبر الرقم، أبطأ تصير الرسبنة
-const BURST_MULT = 0.55;                // نسبة عدد الوحوش في كل دفعة
-const MAX_BURST = 5;                    // أقصى عدد وحوش في الدفعة بأول دورة
-const MIN_INTERVAL = 1.5;               // أقل فاصل زمني بين دفعتين (بالثواني)
+export const MAX_ENEMIES = 65;          // سقف الوحوش بأول 5 ويفات (يزيد تدريجياً لحد 65)
+const SPAWN_INTERVAL_MULT = 1.15;       // كل ما كبر الرقم، أبطأ تصير الرسبنة
+const BURST_MULT = 0.8;                // نسبة عدد الوحوش في كل دفعة
+const MAX_BURST = 7;                    // أقصى عدد وحوش في الدفعة بأول دورة
+const MIN_INTERVAL = 1.0;               // أقل فاصل زمني بين دفعتين (بالثواني)
 const CYCLE_HP_STEP = 0.35;             // زيادة دم الوحوش كل 5 ويفات (+35%)
 const CYCLE_BOSS_HP_STEP = 0.45;        // زيادة دم البوس كل 5 ويفات (+45%)
 const CYCLE_DMG_STEP = 0.12;            // زيادة ضرر الوحوش كل 5 ويفات (+12%)
