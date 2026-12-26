@@ -14,8 +14,11 @@ import {
   type Ghost, type HudSnapshot, type LevelCard, type Mine, type Obstacle, type Particle, type Pickup, type Player,
   type PropInst, type RunResult, type Slash, type Turret, type WStats, type WeaponState, type Zone,
 } from './entities';
-import { computeStats, buildCards, buildArmoryCards, makeWeapon, updateWeapon, updateWeaponSystems, applyCard, muzzlePos, setWeapon } from './weaponLogic';
-import { spawnWaves, updateEnemies, spawnEnemyAt, computeWaveScale } from './enemies';
+import {
+  computeStats, buildCards, buildArmoryCards, makeWeapon, updateWeapon, updateWeaponSystems, applyCard, muzzlePos, setWeapon,
+  emptyOverclock, OVERCLOCK_UNLOCK_WAVE, type OverclockState,
+} from './weaponLogic';
+import { spawnWaves, updateEnemies, spawnEnemyAt } from './enemies';
 import { updateBullets, updateEBullets, updateZones, updatePickups, damageCrates, killEnemy } from './combat';
 import { useAbility, dashStrike } from './abilities';
 import { initWeather, updateWeather, type WeatherP } from './weather';
@@ -30,10 +33,16 @@ export interface InputState {
 export interface EngineOptions { heroId: string; worldId: string; meta: Record<MetaKey, number>; autoFire: boolean; vibration: boolean }
 export interface EngineEvents { onLevelUp?: (cards: LevelCard[], level: number) => void; onEnd?: (r: RunResult) => void; onWin?: () => void }
 export type Phase = 'playing' | 'paused' | 'levelup' | 'dying' | 'won' | 'ended';
+export type WaveState = 'countdown' | 'active' | 'weapon_break';
+export interface ArmoryCrate { x: number; y: number; r: number; born: number }
 
 const EG = 48; // enemy grid cell
 const OG = 128; // obstacle grid cell
 const DASH_SPEED = 400, DASH_TIME = 0.17;
+export const WAVE_COUNTDOWN = 5;
+export const WEAPON_BREAK_TIME = 10;
+export const FIGHT_BANNER_TIME = 1.1;
+export const OVERCLOCK_BANNER_TIME = 3.6;
 export const xpNeed = (lv: number) => Math.round(6 + lv * 4.5 + lv * lv * 0.55);
 
 export class Engine {
@@ -48,12 +57,6 @@ export class Engine {
 
   size: number; cam = { x: 0, y: 0 }; camV = { x: 0, y: 0 };
   shakeAmt = 0; time = 0; anim = 0; phase: Phase = 'playing'; hitstop = 0; deathT = 0; edt = 0;
-  // ── wave state machine: 'countdown' | 'active' | 'weapon_break' ──
-  waveState: 'countdown' | 'active' | 'weapon_break' = 'countdown';
-  waveNum = 1; countdownT = 0; breakT = 0; lastCountInt = 0;
-  overclockUnlocked = false; overclockLevel = 0; ocSuperRounds = false; ocBannerT = 0; fightT = 0;
-  armoryCrate: Crate | null = null; armoryOpen = false; armoryReturnWave = 1;
-  waveScale: { hp: number; dmg: number; speed: number; contactCD: number } = { hp: 2, dmg: 2, speed: 1, contactCD: 0.7 };
   p: Player; weapon: WeaponState; ws: WStats;
   mods: Required<Mods>; speedBase: number; magnetR: number;
   buff = { rage: 0, slow: 0, shield: 0, magnet: 0 };
@@ -68,6 +71,15 @@ export class Engine {
   kills = 0; runCoins = 0; level = 1; xp = 0; xpToNext = xpNeed(1); pendingLevels = 0;
   boss: Enemy | null = null; bossSpawned = false; bossDefeated = false;
   cycle = 0; cycleTime = 0; bossKills = 0; lastBossId = ''; invaderIds: string[] = [];
+  // ── wave flow: countdown → active → (every 2nd wave) weapon_break → countdown ──
+  waveState: WaveState = 'countdown';
+  wave = 1; waveLocalIdx = 0;
+  waveCountdown = WAVE_COUNTDOWN; countdownLastTick = WAVE_COUNTDOWN + 1;
+  weaponBreakT = 0;
+  fightT = 0;
+  armoryCrate: ArmoryCrate | null = null; armoryOpen = false;
+  overclock: OverclockState = emptyOverclock();
+  overclockUnlockT = 0;
   cards: LevelCard[] = [];
   aimCur = 0; aimMag = 0; aimDist = 120; aimShow = 0; firing = false;
   orbitT = 0; orbitAng = 0; orbitR = 14;
@@ -119,8 +131,6 @@ export class Engine {
     this.buildWorld();
     this.weather = initWeather(this.world.weather, this.world.weatherDensity ?? 0.7);
     this.toast(this.hero.name.toUpperCase(), this.world.name, 'info');
-    this.waveScale = computeWaveScale(1);
-    this.startWaveCountdown(1);
   }
 
   // ── lifecycle ──────────────────────────────────────────────────────────────
@@ -144,14 +154,147 @@ export class Engine {
     else if (!p && this.phase === 'paused') this.phase = 'playing';
   }
   advanceCycle() {
+    const completed = this.wave;
     this.cycle++;
     this.cycleTime = 0;
     this.bossSpawned = false;
     this.spawnTimers = [];
     this.invaderIds = [];
-    const wavesPerCycle = Math.max(1, this.world.waves.length);
-    const nextWave = this.cycle * wavesPerCycle + 1;
-    this.toast(`WAVE ${nextWave}!`, `مرحلة ${this.cycle + 1} • وحوش جداد وأقوى`, 'warn');
+    this.waveLocalIdx = 0;
+    this.wave = completed + 1;
+    this.armoryCrate = null;
+    this.armoryOpen = false;
+    this.fightT = 0;
+    if (completed % 2 === 0) this.startWeaponBreak(this.wave);
+    else this.startCountdown(this.wave);
+  }
+
+  // ── wave flow ──────────────────────────────────────────────────────────────
+  private startCountdown(nextWave: number) {
+    this.waveState = 'countdown';
+    this.wave = nextWave;
+    this.waveCountdown = WAVE_COUNTDOWN;
+    this.countdownLastTick = WAVE_COUNTDOWN + 1;
+    this.weaponBreakT = 0;
+    this.armoryCrate = null;
+    this.armoryOpen = false;
+    this.fightT = 0;
+    if (nextWave >= OVERCLOCK_UNLOCK_WAVE && !this.overclock.unlocked) this.unlockOverclock();
+  }
+
+  private beginNextWave() {
+    this.waveState = 'active';
+    this.waveCountdown = 0;
+    this.fightT = FIGHT_BANNER_TIME;
+    this.p.inv = Math.max(this.p.inv, 0.7);
+    sfx.play('swap');
+    this.buzz(18);
+    if (this.wave === 1) {
+      this.ring(this.p.x, this.p.y, '#ffd24a', 52, 0.45);
+      this.spark(this.p.x, this.p.y - 6, '#ffd24a', 14, 120, 0.5, 2, true);
+    }
+  }
+
+  private unlockOverclock() {
+    if (this.overclock.unlocked) return;
+    this.overclock.unlocked = true;
+    this.overclockUnlockT = OVERCLOCK_BANNER_TIME;
+    const p = this.p;
+    this.ring(p.x, p.y, '#ffd24a', 112, 0.9);
+    this.ring(p.x, p.y, '#ff3b4a', 72, 0.65);
+    this.ring(p.x, p.y, '#38f0ff', 44, 0.45);
+    this.spark(p.x, p.y - 6, '#ffd24a', 32, 205, 0.85, 2, true);
+    this.spark(p.x, p.y - 6, '#ff3b4a', 20, 160, 0.7, 2, true);
+    this.shake(9); this.buzz(160);
+    sfx.play('win'); sfx.play('levelup');
+    this.toast('⚡ OVERCLOCK UNLOCKED!', 'تم فتح التطوير الجبار!', 'swap');
+  }
+
+  private completeWave() {
+    const completed = this.wave;
+    const nextWave = completed + 1;
+    this.wave = nextWave;
+    this.waveLocalIdx = Math.min(this.world.waves.length - 1, this.waveLocalIdx + 1);
+    this.spawnTimers = [];
+    if (completed % 2 === 0) this.startWeaponBreak(nextWave);
+    else this.startCountdown(nextWave);
+  }
+
+  private startWeaponBreak(nextWave: number) {
+    this.waveState = 'weapon_break';
+    this.wave = nextWave;
+    this.weaponBreakT = WEAPON_BREAK_TIME;
+    this.armoryOpen = false;
+    this.fightT = 0;
+    this.spawnArmoryCrate();
+    sfx.play('telegraph');
+    sfx.play('swap');
+  }
+
+  private endWeaponBreak() {
+    if (this.waveState !== 'weapon_break') return;
+    this.armoryCrate = null;
+    this.armoryOpen = false;
+    this.startCountdown(this.wave);
+  }
+
+  private spawnArmoryCrate() {
+    const p = this.p, S = this.size;
+    let cx = p.x, cy = p.y;
+    for (let i = 0; i < 18; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const d = 62 + Math.random() * 48;
+      const x = Math.max(42, Math.min(S - 42, p.x + Math.cos(a) * d));
+      const y = Math.max(42, Math.min(S - 42, p.y + Math.sin(a) * d));
+      if (!this.hitsObstacle(x, y, 16)) { cx = x; cy = y; break; }
+    }
+    this.armoryCrate = { x: cx, y: cy, r: 15, born: this.anim };
+    this.ring(cx, cy, '#ffd24a', 48, 0.6);
+    this.ring(cx, cy, '#38f0ff', 30, 0.45);
+    this.spark(cx, cy, '#ffd24a', 18, 125, 0.6, 2, true);
+    this.spark(cx, cy, '#38f0ff', 8, 95, 0.45, 1, true);
+  }
+
+  private openArmory() {
+    if (this.armoryOpen || !this.armoryCrate) return;
+    this.armoryOpen = true;
+    this.cards = buildArmoryCards(this);
+    this.phase = 'levelup';
+    const c = this.armoryCrate;
+    this.ring(c.x, c.y, '#ffd24a', 56, 0.5);
+    this.ring(c.x, c.y, '#38f0ff', 38, 0.4);
+    this.spark(c.x, c.y, '#ffd24a', 22, 145, 0.6, 2, true);
+    this.armoryCrate = null;
+    sfx.play('swap'); sfx.play('levelup');
+    this.events.onLevelUp?.(this.cards, this.level);
+  }
+
+  private updateWaveFlow(dt: number) {
+    if (this.waveState === 'countdown') {
+      this.waveCountdown = Math.max(0, this.waveCountdown - dt);
+      const sec = Math.ceil(this.waveCountdown);
+      if (sec > 0 && sec !== this.countdownLastTick) {
+        this.countdownLastTick = sec;
+        sfx.play('ui', 0.8 + (WAVE_COUNTDOWN - sec) * 0.1);
+      }
+      if (this.waveCountdown <= 0) this.beginNextWave();
+      return;
+    }
+    if (this.waveState === 'weapon_break') {
+      const cr = this.armoryCrate;
+      if (cr) {
+        const dx = this.p.x - cr.x, dy = this.p.y - cr.y, rr = this.p.r + cr.r + 4;
+        if (dx * dx + dy * dy <= rr * rr) { this.openArmory(); return; }
+      }
+      this.weaponBreakT = Math.max(0, this.weaponBreakT - dt);
+      if (this.weaponBreakT <= 0) this.endWeaponBreak();
+      return;
+    }
+    // active: wave ends when cycleTime reaches the next wave's `at` inside this cycle
+    if (this.waveLocalIdx + 1 < this.world.waves.length) {
+      const nextAt = this.world.waves[this.waveLocalIdx + 1].at;
+      if (this.cycleTime >= nextAt) this.completeWave();
+    }
   }
   continueRun() {
     if (this.phase === 'won') {
@@ -160,118 +303,6 @@ export class Engine {
       this.p.inv = Math.max(this.p.inv, 1.2);
       this.advanceCycle();
     }
-  }
-
-  // ── wave state machine ───────────────────────────────────────────────────
-  localWaveNow(): number {
-    const w = this.world, t = this.cycleTime;
-    return Math.max(1, w.waves.filter((x) => x.at <= t).length);
-  }
-
-  private updateWaveMachine(dt: number) {
-    if (this.waveState === 'countdown') {
-      this.countdownT -= dt;
-      const ci = Math.ceil(this.countdownT);
-      if (ci !== this.lastCountInt && ci >= 1 && ci <= 5) {
-        this.lastCountInt = ci;
-        sfx.play('pickup', 1.6 + (5 - ci) * 0.15);
-      }
-      if (this.countdownT <= 0) this.endCountdown();
-      return;
-    }
-    if (this.waveState === 'weapon_break') {
-      if (!this.armoryOpen) {
-        this.breakT -= dt;
-        if (this.breakT <= 0) { this.endWeaponBreak(); return; }
-        if (this.armoryCrate) {
-          const dx = this.p.x - this.armoryCrate.x, dy = this.p.y - this.armoryCrate.y;
-          if (Math.hypot(dx, dy) < this.p.r + this.armoryCrate.r + 6) this.openArmory();
-        }
-      } else {
-        this.breakT -= dt;
-        if (this.breakT <= 0) {
-          this.armoryOpen = false;
-          this.cards = [];
-          this.phase = 'playing';
-          this.endWeaponBreak();
-        }
-      }
-      return;
-    }
-    // 'active' — detect when the time-based wave system advances to the next wave
-    const wavesPerCycle = Math.max(1, this.world.waves.length);
-    const target = this.cycle * wavesPerCycle + this.localWaveNow();
-    if (target > this.waveNum) {
-      const finished = this.waveNum;
-      const next = finished + 1;
-      this.waveNum = next;
-      if (finished >= 2 && finished % 2 === 0) this.startWeaponBreak(next);
-      else this.startWaveCountdown(next);
-    }
-  }
-
-  private startWaveCountdown(n: number) {
-    this.waveState = 'countdown';
-    this.countdownT = 5;
-    this.waveNum = n;
-    this.lastCountInt = 5;
-    this.waveScale = computeWaveScale(n);
-    this.toast(`WAVE ${n}!`, `الموجة ${n}`, n >= 8 ? 'boss' : 'warn');
-    sfx.play('boss');
-    if (n >= 8 && !this.overclockUnlocked) {
-      this.overclockUnlocked = true;
-      this.ocBannerT = 3.4;
-      this.toast('WAVE 8: OVERCLOCK UNLOCKED!', 'تم فتح التطوير الجبار!', 'boss');
-      sfx.play('levelup'); sfx.play('boss'); this.buzz(120);
-      this.shake(8);
-    }
-  }
-
-  private endCountdown() {
-    this.waveState = 'active';
-    this.fightT = 0.7;
-    this.toast('FIGHT!', '', 'warn');
-    sfx.play('levelup');
-  }
-
-  private startWeaponBreak(nextWave: number) {
-    this.waveState = 'weapon_break';
-    this.breakT = 10;
-    this.armoryReturnWave = nextWave;
-    this.waveNum = nextWave;
-    this.waveScale = computeWaveScale(nextWave);
-    this.dropArmoryCrate();
-    this.toast('WEAPON DROP — 10s', 'استراحة الأسلحة', 'swap');
-    sfx.play('telegraph'); this.buzz(60);
-  }
-
-  private dropArmoryCrate() {
-    const p = this.p;
-    let x = p.x, y = p.y;
-    for (let i = 0; i < 12; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const d = 46 + Math.random() * 30;
-      const tx = p.x + Math.cos(a) * d, ty = p.y + Math.sin(a) * d;
-      if (tx > 40 && ty > 40 && tx < this.size - 40 && ty < this.size - 40 && !this.hitsObstacle(tx, ty, 12)) {
-        x = tx; y = ty; break;
-      }
-    }
-    this.armoryCrate = { x, y, hp: 1, r: 12, flash: 0 };
-  }
-
-  private openArmory() {
-    if (this.armoryOpen || !this.armoryCrate) return;
-    this.armoryOpen = true;
-    this.cards = buildArmoryCards(this);
-    this.phase = 'levelup';
-    this.p.hp = Math.min(this.p.maxHp, this.p.hp + this.p.maxHp * 0.12);
-    this.events.onLevelUp?.(this.cards, this.level - this.pendingLevels + 1);
-  }
-
-  private endWeaponBreak() {
-    this.armoryCrate = null;
-    this.breakT = 0;
-    this.startWaveCountdown(this.armoryReturnWave);
   }
   finish(victory: boolean) {
     if (this.phase === 'ended') return;
@@ -327,7 +358,8 @@ export class Engine {
     const rage = this.buff.rage > 0;
     this.ws = computeStats(this.weapon.def, this.weapon.upg, {
       dmg: (1 + this.mods.dmg) * (rage ? 1.3 : 1), rate: (1 + this.mods.rate) * (rage ? 1.5 : 1), crit: this.mods.crit,
-    }, this.overclockLevel);
+      oc: this.overclock,
+    });
   }
   muzzle() { return muzzlePos(this); }
   toast(text: string, sub = '', kind = 'info') {
@@ -520,16 +552,19 @@ export class Engine {
   }
   chooseCard(card: LevelCard) {
     if (this.phase !== 'levelup') return;
+    if (this.armoryOpen) {
+      // Armory weapon pick: keeps the current weapon level exactly, then ends the break → next wave countdown.
+      this.armoryOpen = false;
+      this.cards = [];
+      if (card.type === 'swap') applyCard(this, card);
+      this.phase = 'playing';
+      this.p.inv = Math.max(this.p.inv, 1.0);
+      this.endWeaponBreak();
+      return;
+    }
     applyCard(this, card);
     this.pendingLevels = Math.max(0, this.pendingLevels - 1);
     this.cards = [];
-    if (this.armoryOpen) {
-      this.armoryOpen = false;
-      this.endWeaponBreak();
-      if (this.pendingLevels > 0) this.openLevelUp();
-      else this.phase = 'playing';
-      return;
-    }
     if (this.pendingLevels > 0) this.openLevelUp();
     else { this.phase = 'playing'; this.p.inv = Math.max(this.p.inv, 0.8); }
   }
@@ -540,17 +575,18 @@ export class Engine {
     this.anim += dt;
     if (this.toastObj) { this.toastObj.t -= dt; if (this.toastObj.t <= 0) this.toastObj = null; }
     this.shakeAmt = Math.max(0, this.shakeAmt - dt * 22);
-    if (this.ocBannerT > 0) this.ocBannerT = Math.max(0, this.ocBannerT - dt);
     if (this.fightT > 0) this.fightT = Math.max(0, this.fightT - dt);
+    if (this.overclockUnlockT > 0) this.overclockUnlockT = Math.max(0, this.overclockUnlockT - dt);
     if (this.phase === 'dying') {
       this.updateEffects(dt * 0.6);
       this.deathT -= dt;
       if (this.deathT <= 0) this.finish(false);
       return;
     }
-    if (this.phase === 'playing' || (this.phase === 'levelup' && this.armoryOpen)) this.updateWaveMachine(dt);
     if (this.phase !== 'playing') return;
     if (this.hitstop > 0) { this.hitstop -= dt; this.updateEffects(dt * 0.15); return; }
+    this.updateWaveFlow(dt);
+    if (this.phase !== 'playing') return; // armory modal opened on crate walk-over
     this.time += dt;
     if (this.waveState === 'active' && (!this.boss || this.boss.dead)) this.cycleTime += dt;
     this.edt = dt * (this.buff.slow > 0 ? 0.35 : 1);
@@ -713,7 +749,7 @@ export class Engine {
       boss: b ? { name: b.def.name, nameAr: b.def.nameAr, hp: Math.max(0, b.hp), max: b.maxHp, phase2: b.phase2 } : null,
       ability: { def: this.hero.ability, ready: p.abilityCD <= 0, cd: p.abilityCD <= 0 ? 0 : p.abilityCD / Math.max(0.1, p.abilityMax) },
       dash: { ready: p.dashCD <= 0, cd: p.dashCD <= 0 ? 0 : p.dashCD / 1.5 },
-      wave: this.waveNum,
+      wave: this.wave,
       bossIn: this.bossSpawned ? 0 : Math.max(0, this.world.boss.at - this.cycleTime),
       bossActive: !!b,
       toast: t ? { id: t.id, text: t.text, sub: t.sub, kind: t.kind } : null,
