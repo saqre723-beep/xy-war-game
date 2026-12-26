@@ -1,5 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Canvas 2D renderer — logical 480×270, no smoothing, every coordinate rounded.
+// Includes: persistent battle decals, Supply Drop zone, Golden Loot Bug,
+// Relic Orbit Saws, Fever Aura, directional edge arrows, Combo/Relic overlay.
 // ─────────────────────────────────────────────────────────────────────────────
 import {
   getGlow, getGroundTiles, getPickupSprite, getShadow, getVignette, getWeaponSprite, tileVariant, tintCanvas,
@@ -8,6 +10,7 @@ import {
 import { css, px } from '../pixel/palette';
 import type { Engine } from './Engine';
 import { LH, LW, type Enemy } from './entities';
+import { getJuice, RELIC_IDS, RELIC_META, type LootBug, type SupplyDrop } from './combat';
 import { WEATHER_FX } from './weather';
 
 interface Item { y: number; k: number; o: unknown }
@@ -93,6 +96,20 @@ function drawText(ctx: CanvasRenderingContext2D, text: string, cx: number, y: nu
   glyphs(ctx, text, x, y, s);
 }
 
+function drawHudText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, size = 8, align: CanvasTextAlign = 'left') {
+  ctx.save();
+  ctx.font = `900 ${size}px monospace`;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#05090c';
+  ctx.strokeText(text, Math.round(x), Math.round(y));
+  ctx.fillStyle = color;
+  ctx.fillText(text, Math.round(x), Math.round(y));
+  ctx.restore();
+}
+
 const SHUR = [
   ['...#...', '...#...', '..###..', '#######', '..###..', '...#...', '...#...'],
   ['##...##', '###.###', '.#####.', '..###..', '.#####.', '###.###', '##...##'],
@@ -115,7 +132,7 @@ function shadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: number) 
 
 // ── main ─────────────────────────────────────────────────────────────────────
 export function renderFrame(eng: Engine) {
-  const ctx = eng.ctx, c = getCache(eng);
+  const ctx = eng.ctx, c = getCache(eng), j = getJuice(eng);
   ctx.imageSmoothingEnabled = false;
   ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   const sh = eng.shakeAmt;
@@ -130,8 +147,28 @@ export function renderFrame(eng: Engine) {
   const tx1 = Math.min(c.tN - 1, Math.floor((camX + LW) / TILE)), ty1 = Math.min(c.tN - 1, Math.floor((camY + LH) / TILE));
   for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) ctx.drawImage(c.tiles[c.variants[ty * c.tN + tx]], tx * TILE - camX, ty * TILE - camY);
 
+  // persistent battle scars & slime splats
+  for (const dc of j.decals) {
+    const sx = Math.round(dc.x - camX), sy = Math.round(dc.y - camY);
+    if (sx < -30 || sx > LW + 30 || sy < -30 || sy > LH + 30) continue;
+    const fade = Math.min(1, dc.life / 4);
+    ctx.globalAlpha = (dc.kind === 'scorch' ? 0.38 : 0.32) * fade;
+    ctx.fillStyle = dc.color;
+    pixDisc(ctx, sx, sy, Math.max(2, Math.round(dc.r * 0.7)));
+    if (dc.kind === 'splat') {
+      ctx.fillRect(sx + Math.round(Math.cos(dc.seed) * dc.r), sy + Math.round(Math.sin(dc.seed) * dc.r * 0.6), 2, 2);
+      ctx.fillRect(sx + Math.round(Math.cos(dc.seed + 2.1) * dc.r * 0.9), sy + Math.round(Math.sin(dc.seed + 2.1) * dc.r * 0.5), 2, 1);
+    } else {
+      ctx.globalAlpha = 0.22 * fade;
+      ctx.fillStyle = '#050608';
+      pixDisc(ctx, sx, sy, Math.max(1, Math.round(dc.r * 0.35)));
+    }
+  }
+  ctx.globalAlpha = 1;
+
   drawZones(eng, ctx, camX, camY);
   drawTelegraphs(eng, ctx, camX, camY);
+  if (j.drop) drawSupplyDrop(eng, ctx, j.drop, camX, camY);
 
   // flat pickups
   for (const g of eng.gems) {
@@ -174,6 +211,7 @@ export function renderFrame(eng: Engine) {
   for (const cr of eng.crates) { const sy = cr.y - camY, sx = cr.x - camX; if (sx > -20 && sx < LW + 20 && sy > -20 && sy < LH + 30) list.push({ y: cr.y, k: 3, o: cr }); }
   for (const t of eng.turrets) list.push({ y: t.y, k: 4, o: t });
   if (eng.decoy) list.push({ y: eng.decoy.y, k: 5, o: eng.decoy });
+  if (j.loot) list.push({ y: j.loot.y, k: 6, o: j.loot });
   if (eng.phase !== 'dying' && eng.phase !== 'ended') list.push({ y: p.y, k: 2, o: p });
   list.sort((a, b) => a.y - b.y);
 
@@ -228,21 +266,24 @@ export function renderFrame(eng: Engine) {
         ctx.fillStyle = '#5fe3ff'; pixRing(ctx, Math.round(sx), Math.round(sy + eng.heroSp.fo), 10 + Math.round((1 - d.t / d.max) * 3));
         break;
       }
+      case 6: drawLootBug(eng, ctx, it.o as LootBug, camX, camY); break;
     }
   }
   while (pi < props.length && props[pi].y < camY + LH + 60) drawProp(pi++);
 
-  // companions
+  // companions & Relic orbit saws
   drawDrones(eng, ctx, camX, camY);
   drawOrbit(eng, ctx, camX, camY);
+  if (j.relics.saw > 0 && eng.phase !== 'dying') drawRelicSaws(eng, ctx, j.relics.saw, j.sawAng, camX, camY);
 
   // light pass
   ctx.globalCompositeOperation = 'lighter';
   for (const g of glows) { ctx.globalAlpha = 0.85; ctx.drawImage(getGlow(g.col, 26), g.x - 26, g.y - 26); }
   if (eng.phase !== 'dying') {
-    ctx.globalAlpha = 0.55;
-    const gc = getGlow(eng.hero.sprite.accent, 34);
-    ctx.drawImage(gc, Math.round(p.x - camX) - 34, Math.round(p.y - camY) - 34);
+    const feverOn = j.feverT > 0;
+    ctx.globalAlpha = feverOn ? 0.82 : 0.55;
+    const gc = getGlow(feverOn ? 0xffd24a : eng.hero.sprite.accent, feverOn ? 44 : 34);
+    ctx.drawImage(gc, Math.round(p.x - camX) - Math.round(gc.width / 2), Math.round(p.y - camY) - Math.round(gc.height / 2));
   }
   ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
 
@@ -293,6 +334,11 @@ export function renderFrame(eng: Engine) {
   // atmosphere
   ctx.drawImage(c.vignette, 0, 0);
   ctx.fillStyle = c.fog; ctx.fillRect(0, 0, LW, LH);
+  if (j.feverT > 0) {
+    const fa = 0.08 + Math.sin(anim * 11) * 0.035;
+    ctx.fillStyle = `rgba(255,210,74,${fa})`;
+    ctx.fillRect(0, 0, LW, 4); ctx.fillRect(0, LH - 4, LW, 4); ctx.fillRect(0, 0, 4, LH); ctx.fillRect(LW - 4, 0, 4, LH);
+  }
   if (eng.buff.slow > 0) { ctx.fillStyle = 'rgba(70,130,255,0.12)'; ctx.fillRect(0, 0, LW, LH); }
   if (eng.buff.rage > 0) { ctx.fillStyle = `rgba(255,50,30,${0.05 + Math.sin(anim * 10) * 0.02})`; ctx.fillRect(0, 0, LW, LH); }
   const hpf = p.hp / p.maxHp;
@@ -303,9 +349,176 @@ export function renderFrame(eng: Engine) {
   }
   if (p.flash > 0) { ctx.fillStyle = `rgba(255,60,60,${p.flash * 1.4})`; ctx.fillRect(0, 0, LW, LH); }
   if (eng.phase === 'dying') { ctx.fillStyle = `rgba(0,0,0,${Math.min(0.7, (1.3 - eng.deathT) * 0.6)})`; ctx.fillRect(0, 0, LW, LH); }
+
+  // directional arrows + crisp HUD overlays
+  if (eng.phase === 'playing' || eng.phase === 'paused') {
+    if (j.loot) drawEdgeArrow(ctx, j.loot.x, j.loot.y, camX, camY, '#ffd24a', 'LOOT', anim);
+    if (j.drop) drawEdgeArrow(ctx, j.drop.x, j.drop.y, camX, camY, '#2ff0c0', 'DROP', anim);
+    drawRunOverlay(eng, ctx);
+  }
 }
 
 // ── layers ───────────────────────────────────────────────────────────────────
+function drawSupplyDrop(eng: Engine, ctx: CanvasRenderingContext2D, d: SupplyDrop, camX: number, camY: number) {
+  const sx = Math.round(d.x - camX), sy = Math.round(d.y - camY), r = Math.round(d.r);
+  if (sx < -r - 20 || sx > LW + r + 20 || sy < -r - 50 || sy > LH + r + 20) return;
+  const pulse = Math.sin(eng.anim * 7) * 0.1;
+  ctx.fillStyle = '#2ff0c0';
+  ctx.globalAlpha = 0.12 + pulse;
+  pixDisc(ctx, sx, sy, r);
+  if (d.prog > 0) {
+    ctx.fillStyle = '#ffd24a';
+    ctx.globalAlpha = 0.25;
+    pixDisc(ctx, sx, sy, Math.max(2, Math.round(r * (d.prog / d.need))));
+  }
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = d.prog > 0 ? '#ffd24a' : '#2ff0c0';
+  pixRing(ctx, sx, sy, r);
+  pixRing(ctx, sx, sy, r - 1);
+  ctx.globalAlpha = 1;
+
+  // Parachute crate dropping in
+  const h = d.dropT > 0 ? Math.round((d.dropT / 0.75) * 90) : Math.round(Math.sin(eng.anim * 5) * 1.5);
+  shadow(ctx, sx, sy + 4, 16);
+  ctx.drawImage(getPickupSprite('crate'), sx - 10, sy - 12 - h);
+  if (d.dropT > 0) {
+    ctx.fillStyle = '#e8f8ff';
+    pixDisc(ctx, sx, sy - 26 - h, 8);
+    ctx.fillStyle = '#10081c';
+    pixLine(ctx, sx - 6, sy - 20 - h, sx - 4, sy - 10 - h, 1);
+    pixLine(ctx, sx + 6, sy - 20 - h, sx + 4, sy - 10 - h, 1);
+  }
+  const label = d.prog > 0 ? `${Math.round((d.prog / d.need) * 100)}%` : 'HOLD';
+  drawHudText(ctx, label, sx, sy - r - 6, d.prog > 0 ? '#ffd24a' : '#2ff0c0', 7, 'center');
+}
+
+function drawLootBug(eng: Engine, ctx: CanvasRenderingContext2D, lb: LootBug, camX: number, camY: number) {
+  const sx = Math.round(lb.x - camX), sy = Math.round(lb.y - camY);
+  if (sx < -24 || sx > LW + 24 || sy < -24 || sy > LH + 24) return;
+  const bob = Math.round(Math.sin(eng.anim * 14) * 1.5);
+  const flap = Math.floor(eng.anim * 22) % 2;
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = 0.75;
+  ctx.drawImage(getGlow(0xffd24a, 20), sx - 20, sy - 20);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  shadow(ctx, sx, sy + 6, 16);
+
+  // Shimmering wings
+  ctx.fillStyle = '#fff3b0';
+  ctx.fillRect(sx - 9, sy - 5 + bob - flap, 6, 3);
+  ctx.fillRect(sx + 3, sy - 5 + bob - flap, 6, 3);
+  // Golden shell body
+  ctx.fillStyle = '#10081c'; pixDisc(ctx, sx, sy + bob, 8);
+  ctx.fillStyle = lb.flash > 0 ? '#ffffff' : '#ffaa1a'; pixDisc(ctx, sx, sy + bob, 7);
+  ctx.fillStyle = lb.flash > 0 ? '#ffffff' : '#ffd84a'; pixDisc(ctx, sx - 1, sy - 1 + bob, 5);
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(sx - 3, sy - 4 + bob, 2, 2);
+  // Sparkling eyes
+  ctx.fillStyle = '#10081c'; ctx.fillRect(sx - 3, sy + 1 + bob, 2, 2); ctx.fillRect(sx + 2, sy + 1 + bob, 2, 2);
+  ctx.fillStyle = '#2ff0c0'; ctx.fillRect(sx - 3, sy + 1 + bob, 1, 1); ctx.fillRect(sx + 2, sy + 1 + bob, 1, 1);
+
+  // Mini HP bar + escape timer bar
+  const w = 18;
+  ctx.fillStyle = '#05090c'; ctx.fillRect(sx - 9, sy - 15, w, 5);
+  ctx.fillStyle = '#ffd24a'; ctx.fillRect(sx - 8, sy - 14, Math.max(1, Math.round((w - 2) * (lb.hp / lb.maxHp))), 2);
+  ctx.fillStyle = '#ff6a4a'; ctx.fillRect(sx - 8, sy - 11, Math.max(1, Math.round((w - 2) * (lb.life / lb.maxLife))), 1);
+}
+
+function drawRelicSaws(eng: Engine, ctx: CanvasRenderingContext2D, lv: number, ang: number, camX: number, camY: number) {
+  const count = Math.min(5, lv);
+  const p = eng.p;
+  const fr = SHUR[Math.floor(eng.anim * 22) % 2];
+  for (let i = 0; i < count; i++) {
+    const a = ang + (i * Math.PI * 2) / count;
+    const bx = Math.round(p.x - camX + Math.cos(a) * 36);
+    const by = Math.round(p.y - camY + 2 + Math.sin(a) * 32);
+    ctx.fillStyle = '#10081c';
+    for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      for (let r = 0; r < 7; r++) for (let c = 0; c < 7; c++) if (fr[r][c] === '#') ctx.fillRect(bx - 3 + c + ox, by - 3 + r + oy, 1, 1);
+    }
+    for (let r = 0; r < 7; r++) for (let c = 0; c < 7; c++) {
+      if (fr[r][c] === '#') {
+        ctx.fillStyle = r === 3 && c === 3 ? '#ff4f6d' : '#ffd24a';
+        ctx.fillRect(bx - 3 + c, by - 3 + r, 1, 1);
+      }
+    }
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.45;
+    ctx.drawImage(getGlow(0xffd24a, 9), bx - 9, by - 9);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawEdgeArrow(ctx: CanvasRenderingContext2D, wx: number, wy: number, camX: number, camY: number, color: string, label: string, anim: number) {
+  const sx = wx - camX, sy = wy - camY;
+  if (sx > 16 && sx < LW - 16 && sy > 16 && sy < LH - 16) return;
+  const cx = LW / 2, cy = LH / 2;
+  const dx = sx - cx, dy = sy - cy;
+  const ang = Math.atan2(dy, dx);
+  const padX = 24, padY = 54;
+  const tx = Math.abs(Math.cos(ang)) > 0.001 ? (LW / 2 - padX) / Math.abs(Math.cos(ang)) : 9999;
+  const ty = Math.abs(Math.sin(ang)) > 0.001 ? (LH / 2 - padY) / Math.abs(Math.sin(ang)) : 9999;
+  const d = Math.min(tx, ty);
+  const pulse = Math.sin(anim * 10) * 2;
+  const ax = Math.round(cx + Math.cos(ang) * (d + pulse));
+  const ay = Math.round(cy + Math.sin(ang) * (d + pulse));
+  ctx.save();
+  ctx.translate(ax, ay);
+  ctx.rotate(ang);
+  ctx.fillStyle = '#05090c';
+  ctx.beginPath(); ctx.moveTo(8, 0); ctx.lineTo(-5, -6); ctx.lineTo(-5, 6); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.moveTo(6, 0); ctx.lineTo(-4, -4); ctx.lineTo(-4, 4); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  drawHudText(ctx, label, ax, ay + 11, color, 6, 'center');
+}
+
+function drawRunOverlay(eng: Engine, ctx: CanvasRenderingContext2D) {
+  const j = getJuice(eng);
+
+  // Combo & Fever badge — tucked neatly under HP box (left)
+  if (j.combo >= 3 || j.feverT > 0) {
+    const x = 10, y = 52;
+    if (j.feverT > 0) {
+      drawHudText(ctx, `FEVER! x2 COINS`, x, y, '#ffd24a', 8, 'left');
+      const w = 68;
+      ctx.fillStyle = '#05090c'; ctx.fillRect(x, y + 6, w, 4);
+      ctx.fillStyle = Math.floor(eng.anim * 10) % 2 ? '#ffd24a' : '#ff4fd8';
+      ctx.fillRect(x + 1, y + 7, Math.max(1, Math.round((w - 2) * (j.feverT / 7))), 2);
+      drawHudText(ctx, `x${j.combo} COMBO`, x, y + 16, '#ffffff', 7, 'left');
+    } else {
+      const col = j.combo >= 10 ? '#ff9a3a' : '#2ff0c0';
+      drawHudText(ctx, `x${j.combo} COMBO`, x, y, col, 8, 'left');
+      const w = 52;
+      ctx.fillStyle = '#05090c'; ctx.fillRect(x, y + 6, w, 3);
+      ctx.fillStyle = col;
+      ctx.fillRect(x + 1, y + 7, Math.max(1, Math.round((w - 2) * (j.comboTimer / 3.2))), 1);
+    }
+  }
+
+  // Active Relics strip — tucked neatly under Weapon box (right)
+  const owned = RELIC_IDS.filter((id) => j.relics[id] > 0);
+  if (owned.length > 0) {
+    let rx = LW - 10;
+    const ry = 46;
+    for (let i = owned.length - 1; i >= 0; i--) {
+      const id = owned[i];
+      const meta = RELIC_META[id];
+      const lv = j.relics[id];
+      rx -= 20;
+      ctx.fillStyle = 'rgba(5,9,12,0.82)';
+      ctx.fillRect(rx, ry, 18, 15);
+      ctx.strokeStyle = meta.color;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rx + 0.5, ry + 0.5, 17, 14);
+      drawHudText(ctx, meta.icon, rx + 6, ry + 8, meta.color, 7, 'center');
+      drawHudText(ctx, String(lv), rx + 14, ry + 11, '#ffffff', 6, 'center');
+      rx -= 3;
+    }
+  }
+}
+
 function drawZones(eng: Engine, ctx: CanvasRenderingContext2D, camX: number, camY: number) {
   for (const z of eng.zones) {
     if (z.t < 0) continue;
@@ -397,10 +610,10 @@ function drawPlayer(eng: Engine, ctx: CanvasRenderingContext2D, camX: number, ca
   const p = eng.p, sp = eng.heroSp, anim = eng.anim, hero = eng.hero;
   const sx = p.x - camX, sy = p.y - camY;
   const fy = Math.round(sy + sp.fo);
-  if (hero.sprite.aura !== undefined) {
-    ctx.fillStyle = css(hero.sprite.aura);
-    ctx.globalAlpha = 0.35 + Math.sin(anim * 4) * 0.12;
-    const rx = 13 + Math.round(Math.sin(anim * 3)), ry = Math.round(rx * 0.42);
+  if (hero.sprite.aura !== undefined || getJuice(eng).feverT > 0) {
+    ctx.fillStyle = getJuice(eng).feverT > 0 ? '#ffd24a' : css(hero.sprite.aura!);
+    ctx.globalAlpha = 0.4 + Math.sin(anim * 5) * 0.14;
+    const rx = 14 + Math.round(Math.sin(anim * 4)), ry = Math.round(rx * 0.42);
     for (let i = 0; i < 48; i++) { const a = (i / 48) * 6.283; ctx.fillRect(Math.round(sx + Math.cos(a) * rx), Math.round(fy + Math.sin(a) * ry), 1, 1); }
     ctx.globalAlpha = 1;
   }
@@ -441,7 +654,6 @@ function drawPlayer(eng: Engine, ctx: CanvasRenderingContext2D, camX: number, ca
     ctx.globalAlpha = 0.07; pixDisc(ctx, Math.round(sx), Math.round(sy), 14);
     ctx.globalAlpha = 1;
   }
-  // muzzle flash
   if (w.flash > 0.02) {
     const m = eng.muzzle(), mx = Math.round(m.x - camX), my = Math.round(m.y - camY);
     const fl = Math.round(2 + w.flash * 40);
@@ -523,7 +735,7 @@ function drawBullets(eng: Engine, ctx: CanvasRenderingContext2D, c: Cache, camX:
       ctx.globalAlpha = Math.min(1, f * 1.5) * 0.55; pixDisc(ctx, sx, sy, r);
       ctx.fillStyle = '#ffffff'; ctx.globalAlpha = Math.min(1, f * 1.5) * 0.5; pixDisc(ctx, sx, sy, Math.max(1, Math.round(r * 0.45)));
     } else if (!many && b.kind !== 'grenade' && b.kind !== 'boomerang') {
-      ctx.globalAlpha = 0.8; ctx.drawImage(getGlow(b.color, 7), sx - 7, sy - 7);
+      ctx.globalAlpha = 0.85; ctx.drawImage(getGlow(b.color, 8), sx - 8, sy - 8);
     }
   }
   ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
@@ -547,10 +759,11 @@ function drawBullets(eng: Engine, ctx: CanvasRenderingContext2D, c: Cache, camX:
       ctx.fillStyle = Math.floor(eng.anim * 14) % 2 ? '#ff4a3a' : '#ffd24a'; ctx.fillRect(sx, sy - h - 1, 1, 1);
     } else {
       const sp = b.speed || 1, tx = -b.vx / sp, ty = -b.vy / sp, col = cc(c, b.color), s = b.size;
-      for (let i = 3; i >= 1; i--) {
-        ctx.globalAlpha = 0.5 / i; ctx.fillStyle = col;
-        ctx.fillRect(Math.round(sx + tx * i * 2) - (s >> 1), Math.round(sy + ty * i * 2) - (s >> 1), s, s);
-      }
+      // Longer, brighter pixel tracer tail
+      ctx.globalAlpha = 0.55; ctx.fillStyle = col;
+      pixLine(ctx, sx, sy, sx + tx * (s * 4), sy + ty * (s * 4), Math.max(1, s - 1));
+      ctx.globalAlpha = 0.9; ctx.fillStyle = '#ffffff';
+      pixLine(ctx, sx, sy, sx + tx * (s * 2), sy + ty * (s * 2), 1);
       ctx.globalAlpha = 1; ctx.fillStyle = col;
       ctx.fillRect(sx - (s >> 1) - 1, sy - (s >> 1) - 1, s + 2, s + 2);
       ctx.fillStyle = '#ffffff'; ctx.fillRect(sx - (s >> 1), sy - (s >> 1), s, s);
@@ -596,7 +809,6 @@ function drawBeams(eng: Engine, ctx: CanvasRenderingContext2D, camX: number, cam
       if (u > head || u < head - 0.75) continue;
       const a = s.ang - s.arc / 2 + s.arc * u, fade = 1 - (head - u) / 0.75;
       const cx = Math.cos(a), cy = Math.sin(a);
-      // crescent: thicker in the middle of the sweep, tapering at both tips
       const taper = Math.sin(Math.PI * u), r0 = rin + (1 - taper) * s.r * 0.3;
       for (let rr = r0; rr <= s.r; rr += 1) {
         const k = (rr - r0) / Math.max(1, s.r - r0);
