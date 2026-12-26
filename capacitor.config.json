@@ -1,0 +1,8 @@
+{
+  "appId": "com.xywar.pixel",
+  "appName": "XY War",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#101618"
+  }
+}
