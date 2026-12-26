@@ -3,7 +3,7 @@
 // charger, splitter, bomber, boss). Pure data-driven via EnemyDef.
 // ─────────────────────────────────────────────────────────────────────────────
 import type { EnemyDef } from '../types';
-import { getEnemy } from '../data/autoLoader';
+import { getEnemy, listEnemies } from '../data/autoLoader';
 import { getSpriteSet } from '../pixel/composer';
 import { px } from '../pixel/palette';
 import { sfx } from '../audio/sfx';
@@ -11,16 +11,63 @@ import type { Engine } from './Engine';
 import { LW, LH, newStatus, type Enemy } from './entities';
 import { addZone, damageEnemy, killEnemy } from './combat';
 
-// ── إعدادات التحكم في سرعة وعدد الوحوش (عدّل الأرقام هون بسهولة) ──────────────
-export const MAX_ENEMIES = 45;          // أقصى عدد وحوش بنفس اللحظة (كان 150)
+// ── إعدادات سرعة الرسبنة وعدد الوحوش وصعوبة الحلقات ─────────────────────────
+export const MAX_ENEMIES = 45;          // سقف الوحوش بأول 5 ويفات (يزيد تدريجياً لحد 65)
 const SPAWN_INTERVAL_MULT = 1.85;       // كل ما كبر الرقم، أبطأ تصير الرسبنة
 const BURST_MULT = 0.55;                // نسبة عدد الوحوش في كل دفعة
-const MAX_BURST = 5;                    // أقصى عدد وحوش في الدفعة الواحدة
-const MIN_INTERVAL = 1.8;               // أقل فاصل زمني بين دفعتين (بالثواني)
+const MAX_BURST = 5;                    // أقصى عدد وحوش في الدفعة بأول دورة
+const MIN_INTERVAL = 1.5;               // أقل فاصل زمني بين دفعتين (بالثواني)
+const CYCLE_HP_STEP = 0.35;             // زيادة دم الوحوش كل 5 ويفات (+35%)
+const CYCLE_BOSS_HP_STEP = 0.45;        // زيادة دم البوس كل 5 ويفات (+45%)
+const CYCLE_DMG_STEP = 0.12;            // زيادة ضرر الوحوش كل 5 ويفات (+12%)
+const CYCLE_SPD_STEP = 0.05;            // زيادة سرعة الوحوش كل 5 ويفات (+5%)
 
 let lastSpawnAngle = 0;
 
-export function spawnEnemyAt(eng: Engine, def: EnemyDef, x: number, y: number, hpMult: number): Enemy {
+function scaleDefForCycle(def: EnemyDef, cycle: number): EnemyDef {
+  if (cycle <= 0) return def;
+  const dmgMult = Math.min(2.2, 1 + cycle * CYCLE_DMG_STEP);
+  const spdMult = Math.min(1.35, 1 + cycle * CYCLE_SPD_STEP);
+  const xpMult = 1 + cycle * 0.2;
+  return {
+    ...def,
+    damage: Math.max(1, Math.round(def.damage * dmgMult)),
+    speed: Math.round(def.speed * spdMult),
+    xp: Math.max(1, Math.round(def.xp * xpMult)),
+  };
+}
+
+function pickInvaders(eng: Engine): string[] {
+  const worldIds = new Set<string>();
+  for (const wv of eng.world.waves) for (const m of wv.mix) worldIds.add(m.id);
+  const allRegular = listEnemies().filter((d) => d.behavior !== 'boss');
+  const outside = allRegular.filter((d) => !worldIds.has(d.id));
+  const pool = outside.length > 0 ? outside : allRegular;
+  if (pool.length === 0) return [];
+  const want = Math.min(pool.length, Math.min(5, 1 + eng.cycle));
+  const picked: string[] = [];
+  const copy = pool.slice();
+  for (let i = 0; i < want && copy.length > 0; i++) {
+    const idx = Math.floor(Math.random() * copy.length);
+    picked.push(copy.splice(idx, 1)[0].id);
+  }
+  return picked;
+}
+
+function pickNextBoss(eng: Engine): EnemyDef | undefined {
+  if (eng.cycle === 0) {
+    return getEnemy(eng.world.boss.enemy) ?? listEnemies().find((d) => d.behavior === 'boss');
+  }
+  const bosses = listEnemies().filter((d) => d.behavior === 'boss');
+  if (bosses.length === 0) return getEnemy(eng.world.boss.enemy);
+  if (bosses.length === 1) return bosses[0];
+  const others = bosses.filter((b) => b.id !== eng.lastBossId);
+  const pool = others.length > 0 ? others : bosses;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+export function spawnEnemyAt(eng: Engine, rawDef: EnemyDef, x: number, y: number, hpMult: number): Enemy {
+  const def = scaleDefForCycle(rawDef, eng.cycle);
   const sp = getSpriteSet(def.sprite);
   const e: Enemy = {
     id: eng.nextId++, def, sp, x, y, vx: 0, vy: 0, r: sp.r, hp: def.hp * hpMult, maxHp: def.hp * hpMult, dead: false,
@@ -66,10 +113,15 @@ function squadSpot(eng: Engine, baseAngle: number, offsetAng = 0, extra = 0) {
 }
 
 export function spawnWaves(eng: Engine, dt: number) {
-  const w = eng.world, t = eng.time;
-  const hpMult = 1 + (t / 150) * 0.5;
+  const w = eng.world, t = eng.cycleTime;
+  const hpMult = 1 + eng.cycle * CYCLE_HP_STEP + (t / 150) * 0.4;
+  const maxEnemiesNow = Math.min(65, MAX_ENEMIES + eng.cycle * 5);
 
-  // تشغيل الموجة الحالية فقط (يمنع تراكم الموجات القديمة فوق الجديدة)
+  if (eng.cycle > 0 && eng.invaderIds.length === 0) {
+    eng.invaderIds = pickInvaders(eng);
+  }
+
+  // تشغيل الموجة الحالية فقط داخل الدورة (يمنع تراكم الموجات ويمنع الفراغ بعد ويف 5)
   let activeIdx = -1;
   let bestAt = -1;
   for (let i = 0; i < w.waves.length; i++) {
@@ -79,6 +131,16 @@ export function spawnWaves(eng: Engine, dt: number) {
       activeIdx = i;
     }
   }
+  if (activeIdx < 0 && w.waves.length > 0) {
+    for (let i = 0; i < w.waves.length; i++) {
+      const wv = w.waves[i];
+      if (t >= wv.at && wv.at >= bestAt) {
+        bestAt = wv.at;
+        activeIdx = i;
+      }
+    }
+    if (activeIdx < 0) activeIdx = 0;
+  }
 
   if (activeIdx >= 0) {
     const wv = w.waves[activeIdx];
@@ -86,22 +148,36 @@ export function spawnWaves(eng: Engine, dt: number) {
       eng.spawnTimers[activeIdx] = activeIdx === 0 ? 1.0 : 1.5;
     }
     eng.spawnTimers[activeIdx] -= dt;
-    if (eng.spawnTimers[activeIdx] <= 0 && wv.mix.length > 0) {
+    if (eng.spawnTimers[activeIdx] <= 0 && (wv.mix.length > 0 || eng.invaderIds.length > 0)) {
       const bossActive = !!(eng.boss && !eng.boss.dead);
-      const crowdSlow = eng.enemies.length >= Math.floor(MAX_ENEMIES * 0.65) ? 1.45 : 1;
+      const crowdSlow = eng.enemies.length >= Math.floor(maxEnemiesNow * 0.65) ? 1.45 : 1;
       const bossSlow = bossActive ? 2.2 : 1;
-      eng.spawnTimers[activeIdx] = Math.max(MIN_INTERVAL, wv.interval * SPAWN_INTERVAL_MULT * crowdSlow * bossSlow);
+      const cyclePace = Math.max(0.68, 1 - eng.cycle * 0.06);
+      eng.spawnTimers[activeIdx] = Math.max(
+        MIN_INTERVAL,
+        wv.interval * SPAWN_INTERVAL_MULT * cyclePace * crowdSlow * bossSlow,
+      );
 
       const baseCount = Math.max(1, Math.round(wv.count * BURST_MULT));
-      const n = Math.min(bossActive ? 2 : MAX_BURST, baseCount + Math.floor(t / 180));
+      const maxBurstNow = bossActive ? 2 : Math.min(7, MAX_BURST + Math.floor(eng.cycle / 2));
+      const n = Math.min(maxBurstNow, baseCount + Math.floor(eng.cycle * 0.6));
       const total = wv.mix.reduce((a, m) => a + m.w, 0);
+      const invaderChance = eng.cycle > 0 && eng.invaderIds.length > 0
+        ? Math.min(0.55, 0.25 + (eng.cycle - 1) * 0.1)
+        : 0;
 
       // تدوير اتجاه كل دفعة بشكل منظم لتنزل كمجموعة صغيرة واضحة من طرف الشاشة
       lastSpawnAngle = (lastSpawnAngle + 1.9 + Math.random() * 1.4) % (Math.PI * 2);
 
-      for (let k = 0; k < n && eng.enemies.length < MAX_ENEMIES; k++) {
-        let r = Math.random() * total, id = wv.mix[0].id;
-        for (const m of wv.mix) { r -= m.w; if (r <= 0) { id = m.id; break; } }
+      for (let k = 0; k < n && eng.enemies.length < maxEnemiesNow; k++) {
+        let id = '';
+        if (invaderChance > 0 && (wv.mix.length === 0 || Math.random() < invaderChance)) {
+          id = eng.invaderIds[Math.floor(Math.random() * eng.invaderIds.length)];
+        } else {
+          let r = Math.random() * total;
+          id = wv.mix[0].id;
+          for (const m of wv.mix) { r -= m.w; if (r <= 0) { id = m.id; break; } }
+        }
         const def = getEnemy(id);
         if (!def) continue;
         const spread = (k - (n - 1) / 2) * 0.16;
@@ -112,16 +188,22 @@ export function spawnWaves(eng: Engine, dt: number) {
   }
 
   if (!eng.bossSpawned && t >= w.boss.at) {
-    const def = getEnemy(w.boss.enemy);
+    const def = pickNextBoss(eng);
     eng.bossSpawned = true;
     if (def) {
+      eng.lastBossId = def.id;
       const p = eng.p, a = Math.random() * Math.PI * 2;
-      const x = Math.max(60, Math.min(eng.size - 60, p.x + Math.cos(a) * 230)), y = Math.max(60, Math.min(eng.size - 60, p.y + Math.sin(a) * 200));
-      const b = spawnEnemyAt(eng, def, x, y, 1);
+      const x = Math.max(60, Math.min(eng.size - 60, p.x + Math.cos(a) * 230));
+      const y = Math.max(60, Math.min(eng.size - 60, p.y + Math.sin(a) * 200));
+      const bossHpMult = 1 + eng.cycle * CYCLE_BOSS_HP_STEP;
+      const b = spawnEnemyAt(eng, def, x, y, bossHpMult);
       b.spawnT = 1.4; b.cd = 2.2; eng.boss = b;
-      eng.toast('WARNING!', def.name + ' • ' + def.nameAr, 'boss');
+      const tag = eng.cycle > 0 ? `WARNING! • LV.${eng.cycle + 1}` : 'WARNING!';
+      eng.toast(tag, def.name + ' • ' + def.nameAr, 'boss');
       sfx.play('boss'); eng.shake(8); eng.buzz(200);
       eng.ring(x, y, '#ff4a5a', 90, 0.8);
+    } else {
+      eng.advanceCycle();
     }
   }
 }
@@ -137,10 +219,14 @@ function bossAI(eng: Engine, e: Enemy, dt: number, ux: number, uy: number, spd: 
     sfx.play('boss'); eng.shake(10); eng.buzz(150);
     eng.ring(e.x, e.y, '#ff4a5a', 110, 0.6);
     eng.spark(e.x, e.y, '#ff4a5a', 24, 200, 0.7, 2, true);
+    const maxEnemiesNow = Math.min(65, MAX_ENEMIES + eng.cycle * 5);
     const mix = eng.world.waves[eng.world.waves.length - 1]?.mix ?? [];
-    for (let i = 0; i < 4 && mix.length && eng.enemies.length < MAX_ENEMIES + 4; i++) {
+    for (let i = 0; i < 4 && mix.length && eng.enemies.length < maxEnemiesNow + 4; i++) {
       const a = (i / 4) * 6.283 + 0.5;
-      eng.spawnEnemy(mix[Math.floor(Math.random() * mix.length)].id, e.x + Math.cos(a) * 50, e.y + Math.sin(a) * 50, 1);
+      const summonId = eng.cycle > 0 && eng.invaderIds.length > 0 && i % 2 === 1
+        ? eng.invaderIds[Math.floor(Math.random() * eng.invaderIds.length)]
+        : mix[Math.floor(Math.random() * mix.length)].id;
+      eng.spawnEnemy(summonId, e.x + Math.cos(a) * 50, e.y + Math.sin(a) * 50, 1 + eng.cycle * CYCLE_HP_STEP);
     }
   }
   const col = px(def.sprite.accent);
